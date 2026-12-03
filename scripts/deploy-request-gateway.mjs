@@ -36,8 +36,9 @@ export async function admitDeployRequest(q, policy, observed, claim, now) {
     const s = observed.release;
     if (s?.verified !== true || s.repositoryId !== q.repositoryId ||
         s.ref !== q.ref || s.mainSha !== q.targetSha || s.ciSha !== q.targetSha ||
-        s.reviewSha !== q.targetSha || s.requiredCiPassed !== true ||
-        s.independentReviewPassed !== true || !fresh(s.observedAt)) return deny("release-evidence");
+        s.validationSha !== q.targetSha || s.requiredCiPassed !== true ||
+        s.secretDetectionPassed !== true || s.acceptancePassed !== true ||
+        !fresh(s.observedAt)) return deny("release-evidence");
     const p = observed.protection;
     if (p?.verified !== true || p.repositoryId !== q.repositoryId ||
         p.environment !== q.environment || p.requiredReviewers !== true ||
@@ -58,7 +59,7 @@ async function selfTest() {
   const policy = {repositoryId:11,requesterIds:[22],approverIds:[33]};
   const observed = {event:{authenticated:true,type:"issue_comment.created",actorId:22,repositoryId:11,requestId:q.requestId,observedAt:now},
     approval:{verified:true,revoked:false,intent:"deploy",approvalId:44,approverId:33,repositoryId:11,requestId:q.requestId,ref:q.ref,targetSha:q.targetSha,environment:q.environment,expiresAt:now+30_000,observedAt:now},
-    release:{verified:true,repositoryId:11,ref:q.ref,mainSha:q.targetSha,ciSha:q.targetSha,reviewSha:q.targetSha,requiredCiPassed:true,independentReviewPassed:true,observedAt:now},
+    release:{verified:true,repositoryId:11,ref:q.ref,mainSha:q.targetSha,ciSha:q.targetSha,validationSha:q.targetSha,requiredCiPassed:true,secretDetectionPassed:true,acceptancePassed:true,observedAt:now},
     protection:{verified:true,repositoryId:11,environment:q.environment,requiredReviewers:true,noBypass:true,selfReviewPrevented:true,observedAt:now}};
   let count = 0;
   const check = (actual, expected) => {if(actual !== expected) throw new Error("gateway self-test failure: "+String(actual)+" expected "+String(expected)); count++;};
@@ -78,9 +79,12 @@ async function selfTest() {
   for (const [section, changes] of [
     ["event",{authenticated:false}],["event",{actorId:99}],["event",{type:"issue_comment.edited"}],["event",{repositoryId:12}],["event",{requestId:"c".repeat(32)}],["event",{observedAt:now-60001}],
     ["approval",{verified:false}],["approval",{revoked:true}],["approval",{intent:"review"}],["approval",{approverId:22}],["approval",{approvalId:null}],["approval",{requestId:"c".repeat(32)}],["approval",{repositoryId:12}],["approval",{ref:"refs/heads/other"}],["approval",{targetSha:"c".repeat(40)}],["approval",{environment:"production"}],["approval",{expiresAt:now}],["approval",{expiresAt:now+1}],["approval",{observedAt:now+1}],
-    ["release",{mainSha:"c".repeat(40)}],["release",{ciSha:"c".repeat(40)}],["release",{reviewSha:"c".repeat(40)}],["release",{requiredCiPassed:false}],["release",{independentReviewPassed:false}],["release",{verified:false}],["release",{observedAt:now-60001}],
+    ["release",{mainSha:"c".repeat(40)}],["release",{ciSha:"c".repeat(40)}],["release",{validationSha:"c".repeat(40)}],["release",{validationSha:undefined}],["release",{requiredCiPassed:false}],["release",{secretDetectionPassed:false}],["release",{secretDetectionPassed:undefined}],["release",{acceptancePassed:false}],["release",{acceptancePassed:undefined}],["release",{verified:false}],["release",{observedAt:now-60001}],
     ["protection",{verified:false}],["protection",{environment:"production"}],["protection",{requiredReviewers:false}],["protection",{noBypass:false}],["protection",{selfReviewPrevented:false}],["protection",{observedAt:now-60001}]
   ]) check((await verify(q,{...observed,[section]:{...observed[section],...changes}})).admitted,false);
+  const legacyRelease = {...observed.release,reviewSha:q.targetSha,independentReviewPassed:true};
+  delete legacyRelease.validationSha; delete legacyRelease.secretDetectionPassed; delete legacyRelease.acceptancePassed;
+  check((await verify(q,{...observed,release:legacyRelease})).admitted,false);
   for(const section of Object.keys(observed)) check((await verify(q,{...observed,[section]:undefined})).admitted,false);
   check((await verify(q,observed,{...policy,approverIds:[22,33]})).admitted,false);
   check((await verify(q,observed,policy,async()=>{throw new Error("store unavailable");})).admitted,false);
