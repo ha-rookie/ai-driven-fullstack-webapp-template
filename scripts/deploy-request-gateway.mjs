@@ -97,7 +97,144 @@ async function selfTest() {
   return count;
 }
 
+function sha40(v){return typeof v==="string"&&/^[a-f0-9]{40}$/.test(v);}
+
+function canonicalRequest(q){return {version:q.version,requestId:q.requestId,repositoryId:q.repositoryId,ref:q.ref,targetSha:q.targetSha,environment:q.environment,expiresAt:q.expiresAt};}
+
+function requestComment(q,approvalId){return "DEPLOY_REQUEST_V1\n"+JSON.stringify({request:canonicalRequest(q),approvalId});}
+
+function approvalComment(q){return "DEPLOY_APPROVAL_V1\n"+JSON.stringify(canonicalRequest(q));}
+
+function repoName(v){return typeof v==="string"&&/^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(v)&&!v.split("/").includes("..")&&!v.split("/").includes(".");}
+
+export function createGitHubRest({repository,readToken,ledgerToken,fetchImpl=globalThis.fetch,timeoutSignal=()=>globalThis.AbortSignal.timeout(10_000)}){
+  if(!repoName(repository)||typeof fetchImpl!=="function")throw new Error("invalid GitHub adapter configuration");
+  return async (method,path,body,raw=false)=>{
+    const read=method==="GET"&&/^(?:issues\/[1-9]\d*|issues\/comments\/[1-9]\d*|git\/ref\/heads\/(?:main|deploy-request-ledger)|git\/commits\/[a-f0-9]{40}|git\/trees\/[a-f0-9]{40}|git\/blobs\/[a-f0-9]{40})$/.test(path);
+    const write=(method==="POST"&&["git/trees","git/commits"].includes(path))||(method==="PATCH"&&path==="git/refs/heads/deploy-request-ledger"&&body?.force===false&&sha40(body.sha));
+    if(!read&&!write)throw new Error("GitHub adapter operation denied");
+    const credential=read?readToken:ledgerToken;
+    if(typeof credential!=="string"||!credential||/[\r\n]/.test(credential))throw new Error("GitHub adapter credential missing");
+    const response=await fetchImpl("https://api.github.com/repos/"+repository+"/"+path,{method,redirect:"error",signal:timeoutSignal(),headers:{Authorization:"Bearer "+credential,Accept:raw?"application/vnd.github.raw+json":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","Content-Type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});
+    if(!response.ok)throw new Error("GitHub API operation failed");
+    return raw?response.text():response.json();
+  };
+}
+
+export async function readGitHubRequestEvidence({runner,policy,api,now}){
+  // Trusted main runner and policy must be established outside this module.
+  try{
+    if(!Number.isSafeInteger(now)||!repoName(policy?.repository)||!validId(policy.repositoryId)||!validId(policy.issueNumber)||
+       policy.credentialSeparationVerified!==true||!Array.isArray(policy.requesterIds)||!Array.isArray(policy.approverIds)||
+       !policy.requesterIds.every(validId)||!policy.approverIds.every(validId)||
+       policy.requesterIds.some(id=>policy.approverIds.includes(id))||
+       runner?.eventName!=="issue_comment"||runner.runAttempt!==1||runner.ref!=="refs/heads/main"||!sha40(runner.sha))return null;
+    const e=runner.event,c=e?.comment;
+    if(e?.action!=="created"||e.repository?.id!==policy.repositoryId||e.repository?.full_name!==policy.repository||
+       e.issue?.number!==policy.issueNumber||e.issue?.pull_request||!validId(c?.id)||!validId(e.sender?.id)||
+       e.sender.id!==runner.actorId||runner.actorId!==runner.triggeringActorId||c.user?.id!==e.sender.id||
+       !policy.requesterIds.includes(e.sender.id)||typeof c.body!=="string"||c.body.length>2048||!c.body.startsWith("DEPLOY_REQUEST_V1\n"))return null;
+    const envelope=JSON.parse(c.body.slice("DEPLOY_REQUEST_V1\n".length)),q=envelope.request,approvalId=envelope.approvalId;
+    if(!exactRequest(q)||!validId(approvalId)||approvalId===c.id||q.repositoryId!==policy.repositoryId||q.targetSha!==runner.sha||
+       q.expiresAt<=now||q.expiresAt-now>900_000||c.body!==requestComment(q,approvalId))return null;
+    const [issue,request,approval,main]=await Promise.all([api("GET","issues/"+policy.issueNumber),api("GET","issues/comments/"+c.id),api("GET","issues/comments/"+approvalId),api("GET","git/ref/heads/main")]);
+    const issueUrl="https://api.github.com/repos/"+policy.repository+"/issues/"+policy.issueNumber;
+    const unedited=x=>typeof x?.created_at==="string"&&x.created_at===x.updated_at&&Number.isFinite(Date.parse(x.created_at))&&Date.parse(x.created_at)<=now&&now-Date.parse(x.created_at)<=900_000;
+    if(issue?.number!==policy.issueNumber||issue.state!=="open"||issue.pull_request||issue.url!==issueUrl||
+       main?.ref!=="refs/heads/main"||main.object?.type!=="commit"||main.object.sha!==q.targetSha||
+       request?.id!==c.id||request.issue_url!==issueUrl||request.user?.id!==e.sender.id||
+       request.body!==c.body||request.created_at!==c.created_at||!unedited(request)||
+       approval?.id!==approvalId||approval.issue_url!==issueUrl||approval.user?.type!=="User"||
+       !validId(approval.user.id)||!policy.approverIds.includes(approval.user.id)||approval.user.id===e.sender.id||
+       approval.performed_via_github_app!==null||approval.body!==approvalComment(q)||!unedited(approval)||
+       Date.parse(approval.created_at)>Date.parse(request.created_at)||q.expiresAt-Date.parse(approval.created_at)>900_000)return null;
+    return {request:q,event:{authenticated:true,type:"issue_comment.created",actorId:e.sender.id,repositoryId:q.repositoryId,requestId:q.requestId,observedAt:now},
+      approval:{verified:true,revoked:false,intent:"deploy",approvalId,approverId:approval.user.id,repositoryId:q.repositoryId,requestId:q.requestId,ref:q.ref,targetSha:q.targetSha,environment:q.environment,expiresAt:q.expiresAt,observedAt:now}};
+  }catch{return null;}
+}
+
+export function createGitHubReplayClaim({api,repositoryId,ledgerProtectionVerified,attemptNonce=()=>globalThis.crypto.randomUUID()}){
+  // Pre-provisioned isolated protected ref only. Never initialize, repair, or retry.
+  return async claim=>{
+    try{
+      if(ledgerProtectionVerified!==true||!validId(repositoryId)||claim?.repositoryId!==repositoryId||
+        typeof claim.requestId!=="string"||!/^[a-f0-9]{32}$/.test(claim.requestId)||!validId(claim.approvalId))return false;
+      const ref=await api("GET","git/ref/heads/deploy-request-ledger");
+      if(ref?.ref!=="refs/heads/deploy-request-ledger"||ref.object?.type!=="commit"||!sha40(ref.object.sha))return false;
+      const parent=ref.object.sha,commit=await api("GET","git/commits/"+parent);
+      if(commit?.sha!==parent||!sha40(commit.tree?.sha))return false;
+      const tree=await api("GET","git/trees/"+commit.tree.sha);
+      if(tree?.sha!==commit.tree.sha||tree.truncated!==false||!Array.isArray(tree.tree)||tree.tree.length!==1)return false;
+      const file=tree.tree[0];
+      if(file.path!=="deploy-request-ledger.json"||file.mode!=="100644"||file.type!=="blob"||!sha40(file.sha))return false;
+      const raw=await api("GET","git/blobs/"+file.sha,undefined,true);
+      if(typeof raw!=="string"||raw.length>500_000)return false;
+      const ledger=JSON.parse(raw);
+      if(ledger?.version!==1||ledger.repositoryId!==repositoryId||Object.keys(ledger).length!==3||!Array.isArray(ledger.claims)||ledger.claims.length>=4096)return false;
+      const requests=new Set(),approvals=new Set();
+      for(const item of ledger.claims){
+        if(!item||Object.keys(item).length!==2||typeof item.requestId!=="string"||!/^[a-f0-9]{32}$/.test(item.requestId)||!validId(item.approvalId)||requests.has(item.requestId)||approvals.has(item.approvalId))return false;
+        requests.add(item.requestId);approvals.add(item.approvalId);
+      }
+      if(requests.has(claim.requestId)||approvals.has(claim.approvalId))return false;
+      const nonce=attemptNonce();
+      if(typeof nonce!=="string"||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(nonce))return false;
+      ledger.claims.push({requestId:claim.requestId,approvalId:claim.approvalId});
+      const nextTree=await api("POST","git/trees",{tree:[{path:"deploy-request-ledger.json",mode:"100644",type:"blob",content:JSON.stringify(ledger)+"\n"}]});
+      if(!sha40(nextTree?.sha))return false;
+      // Distinct attempt nonce prevents identical sibling commit SHAs.
+      const nextCommit=await api("POST","git/commits",{message:"Consume deploy request and approval "+nonce,tree:nextTree.sha,parents:[parent]});
+      if(!sha40(nextCommit?.sha)||nextCommit.sha===parent)return false;
+      const result=await api("PATCH","git/refs/heads/deploy-request-ledger",{sha:nextCommit.sha,force:false});
+      return result?.ref==="refs/heads/deploy-request-ledger"&&result.object?.type==="commit"&&result.object.sha===nextCommit.sha;
+    }catch{return false;}
+  };
+}
+
+async function adapterSelfTest(){
+  let count=0;const check=(actual,expected)=>{if(actual!==expected)throw new Error("gateway adapter assertion "+(count+1)+" failed");count++;};
+  const now=Date.parse("2026-01-01T00:00:30Z"),created="2026-01-01T00:00:00Z",repo="example/project",url="https://api.github.com/repos/"+repo+"/issues/9",q={version:1,requestId:"a".repeat(32),repositoryId:11,ref:"refs/heads/main",targetSha:"b".repeat(40),environment:"preview",expiresAt:now+30000};
+  const policy={repository:repo,repositoryId:11,issueNumber:9,requesterIds:[22],approverIds:[33],credentialSeparationVerified:true};
+  const comment={id:55,body:requestComment(q,44),user:{id:22},created_at:created,updated_at:created,issue_url:url};
+  const runner={eventName:"issue_comment",runAttempt:1,ref:q.ref,sha:q.targetSha,actorId:22,triggeringActorId:22,event:{action:"created",repository:{id:11,full_name:repo},issue:{number:9},sender:{id:22},comment}};
+  const replies={"issues/9":{number:9,state:"open",url},"issues/comments/55":comment,"issues/comments/44":{id:44,body:approvalComment(q),user:{id:33,type:"User"},performed_via_github_app:null,created_at:created,updated_at:created,issue_url:url},"git/ref/heads/main":{ref:q.ref,object:{sha:q.targetSha,type:"commit"}}};
+  const read=(patch={},context=runner,p=policy)=>readGitHubRequestEvidence({runner:context,policy:p,now,api:async(method,path)=>{if(method!=="GET")throw Error("unexpected write");return {...replies[path],...patch[path]};}});
+  check((await read())?.approval.approverId,33);
+  for(const [path,patch] of [["issues/9",{state:"closed"}],["issues/9",{pull_request:{}}],["issues/comments/55",{body:"changed"}],["issues/comments/55",{updated_at:"2026-01-01T00:00:01Z"}],["issues/comments/44",{body:"approved"}],["issues/comments/44",{user:{id:22,type:"User"}}],["issues/comments/44",{user:{id:33,type:"Bot"}}],["issues/comments/44",{performed_via_github_app:{id:1}}],["issues/comments/44",{performed_via_github_app:undefined}],["issues/comments/44",{updated_at:"2026-01-01T00:00:01Z"}],["issues/comments/44",{issue_url:"wrong"}],["issues/comments/44",{created_at:"2025-12-31T23:00:00Z",updated_at:"2025-12-31T23:00:00Z"}],["git/ref/heads/main",{object:{sha:"c".repeat(40),type:"commit"}}]])check(await read({[path]:patch}),null);
+  for(const changed of [{runAttempt:2},{triggeringActorId:33},{eventName:"pull_request"},{ref:"refs/heads/other"},{event:{...runner.event,action:"edited"}},{event:{...runner.event,repository:{id:99,full_name:repo}}},{event:{...runner.event,comment:{...comment,body:comment.body+" "}}}])check(await read({}, {...runner,...changed}),null);
+  check(await read({},runner,{...policy,credentialSeparationVerified:false}),null);
+  check(await readGitHubRequestEvidence({runner,policy,now,api:async()=>{throw Error("API unavailable");}}),null);
+  const ledgerRef="refs/heads/deploy-request-ledger",hash=n=>n.toString(16).padStart(40,"0");
+  let current=hash(1),seq=5,patches=0,nonceSeq=0;
+  const commits=new Map([[current,{sha:current,tree:{sha:hash(2)}}]]),trees=new Map([[hash(2),{sha:hash(2),truncated:false,tree:[{path:"deploy-request-ledger.json",mode:"100644",type:"blob",sha:hash(3)}]}]]),blobs=new Map([[hash(3),JSON.stringify({version:1,repositoryId:11,claims:[]})]]),treeByContent=new Map(),commitByContent=new Map();
+  const api=async(method,path,body)=>{
+    if(method==="GET"&&path==="git/ref/heads/deploy-request-ledger")return {ref:ledgerRef,object:{type:"commit",sha:current}};
+    if(method==="GET"){const key=path.split("/").at(-1);return path.startsWith("git/commits/")?commits.get(key):path.startsWith("git/trees/")?trees.get(key):blobs.get(key);}
+    if(method==="POST"&&path==="git/trees"){const content=body.tree[0].content;if(treeByContent.has(content))return {sha:treeByContent.get(content)};const sha=hash(seq++),blob=hash(seq++);treeByContent.set(content,sha);blobs.set(blob,content);trees.set(sha,{sha,truncated:false,tree:[{...body.tree[0],sha:blob}]});return {sha};}
+    if(method==="POST"&&path==="git/commits"){const key=JSON.stringify(body);if(commitByContent.has(key))return {sha:commitByContent.get(key)};const sha=hash(seq++);commitByContent.set(key,sha);commits.set(sha,{sha,tree:{sha:body.tree},parent:body.parents[0]});return {sha};}
+    if(method==="PATCH"&&path==="git/refs/heads/deploy-request-ledger"){if(body.force!==false)throw Error("force");if(body.sha===current)return {ref:ledgerRef,object:{type:"commit",sha:current}};if(commits.get(body.sha).parent!==current)throw Error("non-fast-forward");current=body.sha;patches++;return {ref:ledgerRef,object:{type:"commit",sha:current}};}
+    throw Error("unexpected API route");
+  };
+  const make=(a=api,verified=true)=>createGitHubReplayClaim({api:a,repositoryId:11,ledgerProtectionVerified:verified,attemptNonce:()=>"00000000-0000-4000-8000-"+(++nonceSeq).toString(16).padStart(12,"0")}),claim={repositoryId:11,requestId:q.requestId,approvalId:44};
+  const same=await Promise.all([make()(claim),make()(claim)]);check(same.filter(Boolean).length,1);check(patches,1);
+  check(await make()(claim),false);check(await make()({...claim,requestId:"c".repeat(32)}),false);check(await make()({...claim,approvalId:45}),false);
+  const pair=await Promise.all([make()({...claim,requestId:"d".repeat(32),approvalId:45}),make()({...claim,requestId:"e".repeat(32),approvalId:46})]);check(pair.filter(Boolean).length,1);check(patches,2);
+  check(await make(api,false)({...claim,requestId:"f".repeat(32),approvalId:47}),false);
+  check(await make(async()=>{throw Error("missing ref");})(claim),false);
+  const corrupt=async(method,path,body,raw)=>path.startsWith("git/blobs/")?"invalid JSON":api(method,path,body,raw);
+  check(await make(corrupt)(claim),false);
+  const ambiguous=async(method,path,body,raw)=>{const result=await api(method,path,body,raw);if(method==="PATCH")throw Error("lost response");return result;};
+  const third={...claim,requestId:"f".repeat(32),approvalId:47};check(await make(ambiguous)(third),false);check(await make()(third),false);check(patches,3);
+  let calls=0;const fake=async(url,options)=>{calls++;check(url,"https://api.github.com/repos/example/project/git/ref/heads/main");check(options.redirect,"error");return {ok:true,json:async()=>({ok:true})};};
+  const rest=createGitHubRest({repository:repo,readToken:"fixture",fetchImpl:fake,timeoutSignal:()=>undefined});
+  check((await rest("GET","git/ref/heads/main")).ok,true);
+  for(const [method,path,body] of [["GET","../other"],["PATCH","git/refs/heads/main",{sha:q.targetSha,force:false}],["PATCH","git/refs/heads/deploy-request-ledger",{sha:q.targetSha,force:true}],["POST","actions/workflows/deploy/dispatches",{}]]){let rejected=false;try{await rest(method,path,body);}catch{rejected=true;}check(rejected,true);}
+  check(calls,1);
+  return count;
+}
+
 if (process.argv.includes("--self-test")) {
   const count = await selfTest();
-  console.log(`[deploy-request-gateway] ${count} assertions PASS (offline fixtures only)`);
+  const adapterCount = await adapterSelfTest();
+  console.log(`[deploy-request-gateway] ${count + adapterCount} assertions PASS (offline fixtures only)`);
 }
