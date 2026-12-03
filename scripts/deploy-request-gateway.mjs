@@ -143,7 +143,8 @@ export async function readGitHubRequestEvidence({runner,policy,api,now}){
     if(issue?.number!==policy.issueNumber||issue.state!=="open"||issue.pull_request||issue.url!==issueUrl||
        main?.ref!=="refs/heads/main"||main.object?.type!=="commit"||main.object.sha!==q.targetSha||
        request?.id!==c.id||request.issue_url!==issueUrl||request.user?.id!==e.sender.id||
-       request.body!==c.body||request.created_at!==c.created_at||!unedited(request)||
+       request.body!==c.body||request.created_at!==c.created_at||request.updated_at!==c.updated_at||!unedited(request)||
+       q.expiresAt-Date.parse(request.created_at)>900_000||
        approval?.id!==approvalId||approval.issue_url!==issueUrl||approval.user?.type!=="User"||
        !validId(approval.user.id)||!policy.approverIds.includes(approval.user.id)||approval.user.id===e.sender.id||
        approval.performed_via_github_app!==null||approval.body!==approvalComment(q)||!unedited(approval)||
@@ -202,6 +203,7 @@ async function adapterSelfTest(){
   check((await read())?.approval.approverId,33);
   for(const [path,patch] of [["issues/9",{state:"closed"}],["issues/9",{pull_request:{}}],["issues/comments/55",{body:"changed"}],["issues/comments/55",{updated_at:"2026-01-01T00:00:01Z"}],["issues/comments/44",{body:"approved"}],["issues/comments/44",{user:{id:22,type:"User"}}],["issues/comments/44",{user:{id:33,type:"Bot"}}],["issues/comments/44",{performed_via_github_app:{id:1}}],["issues/comments/44",{performed_via_github_app:undefined}],["issues/comments/44",{updated_at:"2026-01-01T00:00:01Z"}],["issues/comments/44",{issue_url:"wrong"}],["issues/comments/44",{created_at:"2025-12-31T23:00:00Z",updated_at:"2025-12-31T23:00:00Z"}],["git/ref/heads/main",{object:{sha:"c".repeat(40),type:"commit"}}]])check(await read({[path]:patch}),null);
   for(const changed of [{runAttempt:2},{triggeringActorId:33},{eventName:"pull_request"},{ref:"refs/heads/other"},{event:{...runner.event,action:"edited"}},{event:{...runner.event,repository:{id:99,full_name:repo}}},{event:{...runner.event,comment:{...comment,body:comment.body+" "}}}])check(await read({}, {...runner,...changed}),null);
+  check(await read({}, {...runner,event:{...runner.event,comment:{...comment,updated_at:"2026-01-01T00:00:01Z"}}}),null);
   check(await read({},runner,{...policy,credentialSeparationVerified:false}),null);
   check(await readGitHubRequestEvidence({runner,policy,now,api:async()=>{throw Error("API unavailable");}}),null);
   const ledgerRef="refs/heads/deploy-request-ledger",hash=n=>n.toString(16).padStart(40,"0");
