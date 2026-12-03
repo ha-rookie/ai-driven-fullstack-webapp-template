@@ -21,11 +21,11 @@
     },
     {
       "issue": 833,
-      "reason": "2026-12-04 user-authorized temporary CI remediation: isolated Master Local D1 fixture configuration, scripts/master-d1-local-atomicity.mjs only; required CI and independent review remain mandatory."
+      "reason": "2026-12-04 user-authorized temporary CI remediation: isolated Master Local D1 fixture configuration, scripts/master-d1-local-atomicity.mjs only; required CI, Secret Detection and acceptance remain mandatory."
     },
     {
       "issue": 834,
-      "reason": "2026-12-04 user-authorized temporary development dependency audit remediation: package.json and package-lock.json only; prefer existing compatible Dependabot PRs, no audit bypass, independent review required."
+      "reason": "2026-12-04 user-authorized temporary development dependency audit remediation: package.json and package-lock.json only; prefer existing compatible Dependabot PRs, no audit bypass, required CI, Secret Detection and acceptance remain mandatory."
     }
   ],
   "governanceChangeIssues": [
