@@ -1,0 +1,17 @@
+# Agent-owned deploy request gateway (#828)
+
+## Increment 1: offline admission contract only
+
+This module has no transport, GitHub token, deployment command, network, or environment access. An admission result is NOT deployment permission. Existing dispatch workflows and the Preview D1 owner-only restriction are unchanged.
+
+Candidate transport is a GitHub-native issue-comment event (the agent can create comments). Comment text is an untrusted request, not approval. The future adapter must use GitHub-authenticated event metadata, immutable numeric actor/repository IDs, default-branch trusted workflow code, and independently fetched approval evidence. Do not evaluate comment text as shell or code. A trusted approval must express intent to deploy the exact repository, ref, environment, SHA and request ID, have a distinct authorized human identity, and be valid and unrevoked. A PR review alone is not deployment approval. If the agent and human cannot be distinguished by the evidence source, deny.
+
+The offline evaluator requires a trusted policy (repo ID, allowlisted requester and approver IDs) and independently verified observations. Request payload fields are strictly limited to version, requestId, repositoryId, ref, targetSha, environment and expiry. Only refs/heads/main, full lowercase SHA, preview or production are accepted. The trusted observation must resolve current main to the target; independently verified review and required CI must match that SHA. Environment protection must be verified as required, including independent reviewers and no bypass; the protected job must still obtain its real approval later. Observations must be fresh; request and approval must be within a bounded time window. Missing, ambiguous, stale, or inconsistent evidence denies. Trusted policy and observations must never be derived from payload or arbitrary user text.
+
+Before returning admitted, claim the repository/request ID and independent approval ID together using an atomic durable compare-and-insert across runs. Only an explicit true result admits; false or store error denies. Claim is consumed even if later steps fail; no auto retry, use a fresh explicit approval. The offline fixture store is not an operational replay solution. A future adapter must demonstrate persistence, concurrent exclusion, failure behavior and authenticated approval provenance before integration.
+
+A subsequent integration must keep the request event read-only and secret-free until protected authorization; recheck SHA, CI, review, approval and environment configuration at the point of use, ensure target comes from trusted main, and keep Preview and Production distinct. No credentials may be exposed to untrusted code. Existing dispatch interpolation and Production preflight secret placement need security review before connecting any new transport; this slice does not modify them. Do not introduce push/PR/schedule deployment. No remote D1, Secrets/vars, Cloudflare changes or deployment in this Issue.
+
+## Validation
+
+Run node scripts/deploy-request-gateway.mjs --self-test (also wired into existing full local validation chains). Tests use synthetic IDs/evidence and a fixture atomic store only. Real GitHub event authentication, independent explicit-approval channel, durable replay store, environment protection configuration and actual dispatch/deploy remain unverified and disabled. Required CI and exact-HEAD independent review remain mandatory. No merge without Human Merge Gate.
