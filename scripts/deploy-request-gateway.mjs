@@ -296,9 +296,9 @@ async function releaseSelfTest(){
   const policy={repositoryId:11,ciWorkflowId:31,secretWorkflowId:32},acceptance={verified:true,repositoryId:11,targetSha:sha,passed:true,observedAt:now};
   const run=(file,id,w)=>({id,run_attempt:1,workflow_id:w,path:".github/workflows/"+file,head_sha:sha,head_branch:"main",repository:{id:11},head_repository:{id:11},event:"workflow_dispatch",created_at:t,updated_at:t,status:"completed",conclusion:"success"});
   const jobs=(id,name,step)=>({total_count:1,jobs:[{name,run_id:id,run_attempt:1,head_sha:sha,status:"completed",conclusion:"success",steps:[{name:step,status:"completed",conclusion:"success"}]}]});
-  const ci="actions/workflows/ci.yml/runs?branch=main&head_sha="+sha+"&per_page=100",secret="actions/workflows/secret-detection.yml/runs?branch=main&head_sha="+sha+"&per_page=100";
+  const ci="actions/workflows/ci.yml/runs?branch=main&head_sha="+sha+"&per_page=100",scanRoute="actions/workflows/secret-detection.yml/runs?branch=main&head_sha="+sha+"&per_page=100";
   const cj="actions/runs/41/attempts/1/jobs?per_page=100",sj="actions/runs/42/attempts/1/jobs?per_page=100",ref="git/ref/heads/main";
-  const baseline={[ref]:{ref:q.ref,object:{type:"commit",sha}},[ci]:{total_count:1,workflow_runs:[run("ci.yml",41,31)]},[secret]:{total_count:1,workflow_runs:[run("secret-detection.yml",42,32)]},[cj]:jobs(41,"validate","Verify work selection against main Roadmap focus"),[sj]:jobs(42,"scan-secrets","Scan tracked files for secret candidates")};
+  const baseline={[ref]:{ref:q.ref,object:{type:"commit",sha}},[ci]:{total_count:1,workflow_runs:[run("ci.yml",41,31)]},[scanRoute]:{total_count:1,workflow_runs:[run("secret-detection.yml",42,32)]},[cj]:jobs(41,"validate","Verify work selection against main Roadmap focus"),[sj]:jobs(42,"scan-secrets","Scan tracked files for secret candidates")};
   let count=0;
   const check=(a,b)=>{if(a!==b)throw Error("release evidence fixture "+(count+1));count++;};
   const read=(patch={},extra={})=>readGitHubReleaseEvidence({request:q,policy,acceptance,now,api:async(method,path)=>{if(method!=="GET")throw Error("write");return {...baseline[path],...patch[path]};},...extra});
