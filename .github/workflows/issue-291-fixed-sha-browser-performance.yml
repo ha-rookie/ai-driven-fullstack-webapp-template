@@ -57,12 +57,19 @@ jobs:
           assert.deepEqual(b[''].dependencies,next.dependencies);
           assert.deepEqual(b[''].devDependencies,next.devDependencies);
           const keys=[...new Set([...Object.keys(a),...Object.keys(b)])].filter(k=>JSON.stringify(a[k])!==JSON.stringify(b[k]));
-          const allowed=['node_modules/@tanstack/react-store','node_modules/@tanstack/react-table','node_modules/@tanstack/store','node_modules/@tanstack/table-core','node_modules/use-sync-external-store'];
-          assert.deepEqual(keys.filter(Boolean).sort(),allowed.sort());
-          for(const k of allowed)assert.ok(!a[k]&&b[k]&&!b[k].dev&&!b[k].optional);
+          const expected={'node_modules/@tanstack/react-table':'9.3.1','node_modules/@tanstack/react-table/node_modules/@tanstack/react-store':'0.11.4','node_modules/@tanstack/store':'0.11.3','node_modules/@tanstack/table-core':'9.3.1','node_modules/use-sync-external-store':'1.7.0'};
+          const classification=['node_modules/@types/react','node_modules/csstype'];
+          assert.deepEqual(keys.filter(Boolean).sort(),[...Object.keys(expected),...classification].sort());
+          for(const [k,v] of Object.entries(expected))assert.ok(!a[k]&&b[k]?.version===v&&!b[k].dev&&!b[k].optional&&!b[k].devOptional);
+          for(const k of classification){
+            assert.equal(a[k].dev,true);
+            assert.equal(b[k].devOptional,true);
+            const {dev,...before}=a[k],{devOptional,...after}=b[k];
+            assert.deepEqual(before,after);
+          }
           assert.equal(read('audit.json').metadata.vulnerabilities.total,0);
           assert.equal(read('runtime-audit.json').metadata.vulnerabilities.total,0);
-          console.log('Exact audited baseline + five new runtime entries verified');
+          console.log('Exact audited baseline + five new runtime entries and two type-only classification deltas verified');
           for(const name of ['package.json','package-lock.json']){
             const bytes=fs.readFileSync(dir+name),base64=bytes.toString('base64');
             for(let i=0;i<base64.length;i+=3000)console.log('CANDIDATE_CHUNK '+name+' '+i/3000+' '+base64.slice(i,i+3000));
@@ -86,14 +93,14 @@ jobs:
       - name: Checkout actual #822 repair HEAD, not this workflow PR
         uses: actions/checkout@v4
         with:
-          ref: 72c76fbb7c997648f38f35b253e207eee3a2fac0
+          ref: 8429c35254594cc5982b097898988f5a862c39b2
           persist-credentials: false
 
       - name: Assert exact reviewed commit
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "72c76fbb7c997648f38f35b253e207eee3a2fac0"
+          test "$(git rev-parse HEAD)" = "8429c35254594cc5982b097898988f5a862c39b2"
 
       - name: Set up Node 22
         uses: actions/setup-node@v4
@@ -129,10 +136,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 72c76fbb7c997648f38f35b253e207eee3a2fac0
+          ref: 8429c35254594cc5982b097898988f5a862c39b2
           persist-credentials: false
       - name: Assert exact repair commit
-        run: test "$(git rev-parse HEAD)" = "72c76fbb7c997648f38f35b253e207eee3a2fac0"
+        run: test "$(git rev-parse HEAD)" = "8429c35254594cc5982b097898988f5a862c39b2"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -142,7 +149,21 @@ jobs:
           npm ci
           npm install --no-save --package-lock=false @playwright/test@1.63.0
       - run: npx playwright install --with-deps chromium
+      - name: Populate only isolated local D1 table fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run workhub:seed:local
+          cat > /tmp/table-fixture.sql <<'SQL'
+          WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<25)
+          INSERT INTO reference_travel_requests (id,environment,requester_id,destination_office_item_id,start_date,end_date,purpose,status,version,created_at,updated_at)
+          SELECT printf('table-perf-%03d',n),'local','workhub-demo-aoi','workhub-office-nagoya','2026-12-01','2026-12-01','Synthetic table performance fixture','draft',1,'2026-12-01T00:00:00Z','2026-12-01T00:00:00Z' FROM seq;
+          SQL
+          npx wrangler d1 execute DB --local --file /tmp/table-fixture.sql
+          npx wrangler d1 execute DB --local --command "SELECT COUNT(*) AS count FROM reference_travel_requests WHERE environment='local' AND requester_id='workhub-demo-aoi' AND id LIKE 'table-perf-%'"
       - name: Measure authenticated Data Table on both viewports
+        env:
+          WORKHUB_TABLE_PERF_FIXTURE: "1"
         run: npx playwright test e2e/tests/workhub-data-table.spec.ts --grep "authenticated table request budget" --project=desktop-chromium --project=mobile-chromium
       - name: Upload table measurement attachments
         if: always()
@@ -162,14 +183,14 @@ jobs:
       - name: Checkout reviewed #822 HEAD, not this workflow PR
         uses: actions/checkout@v4
         with:
-          ref: 72c76fbb7c997648f38f35b253e207eee3a2fac0
+          ref: 8429c35254594cc5982b097898988f5a862c39b2
           persist-credentials: false
 
       - name: Assert exact reviewed commit
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "72c76fbb7c997648f38f35b253e207eee3a2fac0"
+          test "$(git rev-parse HEAD)" = "8429c35254594cc5982b097898988f5a862c39b2"
 
       - name: Set up Node 22
         uses: actions/setup-node@v4
