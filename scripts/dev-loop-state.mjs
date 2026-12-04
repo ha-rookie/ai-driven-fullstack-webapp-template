@@ -232,6 +232,12 @@ const selfTest = async () => {
     await expectReject(() => checkpoint(args), "state_unreadable_or_corrupt");
     assert.equal(await readFile(file, "utf8"), "corrupt"); // never overwrite a corrupt state
     console.log("Dev-loop local checkpoint self-test: 13 assertions/scenarios passed");
+    // #547 A1: connect offline cases without changing checkpoint runtime.
+    const { decisionSelfTest } = await import("./dev-loop-decision.mjs");
+    const { planSelfTest } = await import("./dev-loop-plan.mjs");
+    const added = decisionSelfTest() + await planSelfTest();
+    assert.equal(added + 1, 22); // A20: existing checkpoint compatibility above.
+    console.log("Dev-loop Phase A self-test: A01–A22 passed");
   } finally {
     await rm(stateDir, { recursive: true, force: true });
   }
