@@ -243,6 +243,25 @@ async function adapterSelfTest(){
 /** Dormant, GET-only release evidence adapter. Never dispatches workflows.
  * Acceptance must be independently established by the trusted caller; no
  * comment, PR success or mere workflow name proves acceptance of main. */
+const releaseRequiredSteps = Object.freeze([
+  "Verify work selection against main Roadmap focus",
+  "Select required validation tier (fail-closed)",
+  "Verify read-only resume and local checkpoint safety",
+  "Verify read-only Preview change planner",
+  "Install dependencies",
+  "Verify portable Workflow/AuthZ reuse (impact selected)",
+  "Validate public repository entrypoints",
+  "Migrate local D1",
+  "Verify local D1 schema",
+  "Full local validation core",
+  "D1 local performance regression (impact selected)",
+  "Operation mode local D1 regression (impact selected)",
+  "Master Local D1 atomicity (impact selected)",
+  "Lint",
+  "Build",
+  "Seed protected boundary fixture",
+  "Runtime and protected boundary test"
+]);
 export async function readGitHubReleaseEvidence({request:q,policy,api,acceptance,now}){
   try{
     if(!exactRequest(q)||!Number.isSafeInteger(now)||q.expiresAt<=now||
@@ -281,7 +300,8 @@ export async function readGitHubReleaseEvidence({request:q,policy,api,acceptance
         job.head_sha===q.targetSha&&job.status==="completed"&&job.conclusion==="success"&&
         Array.isArray(job.steps)&&job.steps.length>0&&
         job.steps.every(s=>s.status==="completed"&&["success","skipped"].includes(s.conclusion))&&
-        job.steps.some(s=>s.name===(file==="ci.yml"?"Verify work selection against main Roadmap focus":"Scan tracked files for secret candidates")&&s.conclusion==="success");
+        (file==="ci.yml"?releaseRequiredSteps:["Scan tracked files for secret candidates"]).every(name=>
+          job.steps.filter(s=>s.name===name).length===1&&job.steps.some(s=>s.name===name&&s.conclusion==="success"));
     };
     const [ci,secret]=await Promise.all([inspect("ci.yml",policy.ciWorkflowId,"validate"),inspect("secret-detection.yml",policy.secretWorkflowId,"scan-secrets")]);
     if(!ci||!secret||!await current())return null;
@@ -295,7 +315,7 @@ async function releaseSelfTest(){
   const q={version:1,requestId:"b".repeat(32),repositoryId:11,ref:"refs/heads/main",targetSha:sha,environment:"preview",expiresAt:now+10000};
   const policy={repositoryId:11,ciWorkflowId:31,secretWorkflowId:32},acceptance={verified:true,repositoryId:11,targetSha:sha,passed:true,observedAt:now};
   const run=(file,id,w)=>({id,run_attempt:1,workflow_id:w,path:".github/workflows/"+file,head_sha:sha,head_branch:"main",repository:{id:11},head_repository:{id:11},event:"workflow_dispatch",created_at:t,updated_at:t,status:"completed",conclusion:"success"});
-  const jobs=(id,name,step)=>({total_count:1,jobs:[{name,run_id:id,run_attempt:1,head_sha:sha,status:"completed",conclusion:"success",steps:[{name:step,status:"completed",conclusion:"success"}]}]});
+  const jobs=(id,name,step)=>({total_count:1,jobs:[{name,run_id:id,run_attempt:1,head_sha:sha,status:"completed",conclusion:"success",steps:(name==="validate"?releaseRequiredSteps:[step]).map(name=>({name,status:"completed",conclusion:"success"}))}]});
   const ci="actions/workflows/ci.yml/runs?branch=main&head_sha="+sha+"&per_page=100",scanRoute="actions/workflows/secret-detection.yml/runs?branch=main&head_sha="+sha+"&per_page=100";
   const cj="actions/runs/41/attempts/1/jobs?per_page=100",sj="actions/runs/42/attempts/1/jobs?per_page=100",ref="git/ref/heads/main";
   const baseline={[ref]:{ref:q.ref,object:{type:"commit",sha}},[ci]:{total_count:1,workflow_runs:[run("ci.yml",41,31)]},[scanRoute]:{total_count:1,workflow_runs:[run("secret-detection.yml",42,32)]},[cj]:jobs(41,"validate","Verify work selection against main Roadmap focus"),[sj]:jobs(42,"scan-secrets","Scan tracked files for secret candidates")};
@@ -305,6 +325,11 @@ async function releaseSelfTest(){
   check((await read())?.verified,true);
   for(const change of [{head_sha:"c".repeat(40)},{head_branch:"feature"},{event:"pull_request"},{workflow_id:32},{path:".github/workflows/other.yml"},{status:"in_progress"},{conclusion:"failure"},{repository:{id:99}},{head_repository:{id:99}}])check(await read({[ci]:{workflow_runs:[{...baseline[ci].workflow_runs[0],...change}]}}),null);
   for(const change of [{head_sha:"c".repeat(40)},{run_attempt:2},{conclusion:"failure"},{steps:[]}])check(await read({[sj]:{jobs:[{...baseline[sj].jobs[0],...change}]}}),null);
+  for(const name of ["Full local validation core","D1 local performance regression (impact selected)","Runtime and protected boundary test"]){
+    const original=baseline[cj].jobs[0];
+    check(await read({[cj]:{jobs:[{...original,steps:original.steps.filter(s=>s.name!==name)}]}}),null);
+    check(await read({[cj]:{jobs:[{...original,steps:original.steps.map(s=>s.name===name?{...s,conclusion:"skipped"}:s)}]}}),null);
+  }
   check(await read({[ci]:{total_count:101}}),null);
   check(await read({[ci]:{total_count:0,workflow_runs:[]}}),null);
   check(await read({[ci]:{total_count:2,workflow_runs:[baseline[ci].workflow_runs[0],{...baseline[ci].workflow_runs[0],id:43,conclusion:"failure"}]}}),null);
