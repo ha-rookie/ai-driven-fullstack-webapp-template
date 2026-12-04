@@ -39,6 +39,9 @@ jobs:
           npm view undici@7 version --json > /tmp/dep-evidence/undici-versions.json
           npm view ws@8 version --json > /tmp/dep-evidence/ws-versions.json
           npm install --save-dev --save-exact --package-lock-only --ignore-scripts --no-audit --no-fund @cloudflare/vite-plugin@1 wrangler@4 vite@8 typescript-eslint@8
+          # Scoped candidate only; never automatically adopt.
+          node --input-type=module -e "import fs from 'node:fs';const p=JSON.parse(fs.readFileSync('package.json'));if(p.overrides)throw Error('existing overrides');p.overrides={'@cloudflare/vite-plugin':{ws:'8.23.1',wrangler:'4.171.0'},miniflare:{ws:'8.23.1'}};fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\\n')"
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
           npm audit fix --package-lock-only --ignore-scripts --no-fund || test "$?" = 1
           cp package.json package-lock.json /tmp/dep-evidence/
           npm audit --json > /tmp/dep-evidence/full-audit.json || test "$?" = 1
@@ -55,7 +58,10 @@ jobs:
           const evidence={runtimeInventoryUnchanged:unchanged,full:get('full-audit.json').metadata?.vulnerabilities??null,production:get('runtime-audit.json').metadata?.vulnerabilities??null};
           fs.writeFileSync(dir+'result.json',JSON.stringify(evidence,null,2)+'\n');
           console.log(JSON.stringify(evidence));
-          assert.deepEqual({...next,devDependencies:old.devDependencies},old);
+          const {overrides,...rest}=next;
+          assert.deepEqual({...rest,devDependencies:old.devDependencies},old);
+          assert.deepEqual(overrides,{'@cloudflare/vite-plugin':{ws:'8.23.1',wrangler:'4.171.0'},miniflare:{ws:'8.23.1'}});
+          assert.ok(Object.entries(b.packages).filter(([k])=>['/ws','/miniflare','/wrangler','/@cloudflare/vite-plugin'].some(s=>k.endsWith(s))).every(([,v])=>v.dev===true),'override affected runtime dependency');
           assert.deepEqual(b.packages[''].dependencies,next.dependencies);
           assert.deepEqual(b.packages[''].devDependencies,next.devDependencies);
           assert.ok(unchanged,'runtime inventory changed; separate contract needed');
