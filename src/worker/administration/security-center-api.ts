@@ -93,13 +93,13 @@ export const projectObservedCiControlFindings = async (
 /** OSV advisories are real source IDs; their severity and remediation state are not known. */
 export const projectRuntimeOsvFindings = (result: RuntimeOsvResult, asOf: string) => {
   const base = projectSecurityCenter(asOf);
-  if (result.state !== "verified" || result.checkedPackages !== 12
+  if (result.state !== "verified" || result.checkedPackages !== 11
     || !Number.isFinite(Date.parse(result.checkedAt))
     || new Date(result.checkedAt).toISOString() !== result.checkedAt
     || Date.parse(result.checkedAt) > Date.parse(asOf)
     || Date.parse(asOf) - Date.parse(result.checkedAt) >= 300_000
     || result.advisoryCount !== result.advisories.length
-    || result.advisories.some(a => !/^pkg_[0-9]{2}$/u.test(a.packageRef)
+    || result.advisories.some(a => !/^pkg_(?:0[1-9]|10|12)$/u.test(a.packageRef)
       || !/^(?:GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|CVE-[0-9]{4}-[0-9]{4,}|OSV-[0-9]{4}-[0-9]+)$/u.test(a.advisoryId))) {
     return { ...base, dependencyScope: { state: "unavailable" as const, checkedPackages: null,
       checkedAt: null, advisoryCount: null, advisories: null } };
@@ -113,7 +113,7 @@ export const projectRuntimeOsvFindings = (result: RuntimeOsvResult, asOf: string
     remediationCode: "update_dependency",
   }, "dependency_audit", asOf));
   return { ...base, dependencyScope: { state: "verified" as const,
-    checkedPackages: 12, checkedAt: result.checkedAt, advisoryCount: items.length,
+    checkedPackages: 11, checkedAt: result.checkedAt, advisoryCount: items.length,
     advisories: result.advisories }, findings: {
       state: "verified" as const, items, verifiedCount: items.length,
     }, sources: base.sources.map(source => source.sourceId === "dependency_audit"

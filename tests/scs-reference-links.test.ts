@@ -59,7 +59,7 @@ test("#420 verified OSV observation traces only two reviewed partial SCS require
     checkedFindingCount: 2, lastSuccessfulCheckAt: checkedAt,
     evidenceValidUntil: "2026-10-17T00:05:00.000Z",
   };
-  const observation = { state: "verified" as const, checkedAt, checkedPackages: 12,
+  const observation = { state: "verified" as const, checkedAt, checkedPackages: 11,
     advisoryCount: 2, advisories: [
       { packageRef: "pkg_01", advisoryId: "GHSA-aaaa-bbbb-cccc" },
       { packageRef: "pkg_01", advisoryId: "CVE-2026-12345" },
@@ -72,7 +72,7 @@ test("#420 verified OSV observation traces only two reviewed partial SCS require
   assert.deepEqual(traced.map(row => row.requirementId).sort(), ["3-2-1", "4-4-4"]);
   assert.ok(traced.every(row => row.freshness === "current"
     && row.scsEvidenceState === "unknown" && row.remediationVerified === false
-    && row.auditCorrelationVerified === false && row.checkedPackages === 12
+    && row.auditCorrelationVerified === false && row.checkedPackages === 11
     && row.advisoryCount === 2 && row.checkedAt === checkedAt));
   // At the exact TTL the technical evidence is stale; SCS compliance stays unknown.
   const stale = scsOsvTechnicalEvidenceTrace(
@@ -98,7 +98,7 @@ test("#420 OSV SCS linkage fails closed on unverified sources, unrelated mapping
   const source = { sourceId: "dependency_audit", coverageState: "checked", sourceHealth: "ready",
     checkedFindingCount: 1, lastSuccessfulCheckAt: checkedAt,
     evidenceValidUntil: "2026-10-17T00:05:00.000Z" };
-  const observation = { state: "verified" as const, checkedAt, checkedPackages: 12,
+  const observation = { state: "verified" as const, checkedAt, checkedPackages: 11,
     advisoryCount: 1, advisories: [{ packageRef: "pkg_01", advisoryId: "GHSA-aaaa-bbbb-cccc" }] };
   const valid = scsOsvTechnicalEvidenceTrace(req, source, observation, snapshotAt, snapshotAt);
   assert.ok(valid);
@@ -113,7 +113,8 @@ test("#420 OSV SCS linkage fails closed on unverified sources, unrelated mapping
   assert.equal(deny(req, { ...source, lastSuccessfulCheckAt: "2026-10-17T00:01:00.000Z" }), null);
   assert.equal(deny(req, { ...source, evidenceValidUntil: "2026-10-17T00:10:00.000Z" }), null);
   assert.equal(deny(req, { ...source, checkedFindingCount: 0 }), null);
-  assert.equal(deny(req, source, { ...observation, checkedPackages: 11 }), null);
+  assert.equal(deny(req, source, { ...observation, checkedPackages: 12 }), null);
+  assert.equal(deny(req, source, { ...observation, advisories: [{ packageRef: "pkg_11", advisoryId: "GHSA-aaaa-bbbb-cccc" }] }), null);
   assert.equal(deny(req, source, { ...observation, advisoryCount: 0 }), null);
   assert.equal(deny(req, source, { ...observation, advisories: [
     { packageRef: "pkg_01", advisoryId: "javascript:alert(1)" },
@@ -145,7 +146,7 @@ test("#420 every one of 43 SCS requirements has an explicit fail-closed Evidence
     lastSuccessfulCheckAt: "2026-10-17T00:00:00.000Z",
     evidenceValidUntil: "2026-10-17T00:05:00.000Z" };
   const observed = { state: "verified" as const, checkedAt: "2026-10-17T00:00:00.000Z",
-    checkedPackages: 12, advisoryCount: 1,
+    checkedPackages: 11, advisoryCount: 1,
     advisories: [{ packageRef: "pkg_01", advisoryId: "GHSA-aaaa-bbbb-cccc" }] };
   const traced = mapping.requirements.map(r => {
     const requirement = { id: r.id, responsibility: r.status,
@@ -167,7 +168,7 @@ test("#420 forged/unsafe technical paths never become SCS evidence", () => {
   const technical = {
     kind: "scoped-osv-technical-observation" as const,
     sourceId: "dependency_audit" as const,
-    checkedPackages: 12 as const,
+    checkedPackages: 11 as const,
     checkedAt: "2026-10-17T00:00:00.000Z",
     validUntil: "2026-10-17T00:05:00.000Z",
     freshness: "current" as const, advisoryCount: 0, advisories: [],
