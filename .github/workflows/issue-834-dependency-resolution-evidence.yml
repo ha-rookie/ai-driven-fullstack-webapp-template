@@ -46,7 +46,7 @@ jobs:
           npm view ws@8 version --json > /tmp/dep-evidence/ws-versions.json
           # Scoped candidate only; never automatically adopt.
           node --input-type=module -e "import fs from 'node:fs';const p=JSON.parse(fs.readFileSync('package.json'));if(p.overrides)throw Error('existing overrides');p.overrides={'@cloudflare/vite-plugin':{ws:'8.23.1'},miniflare:{ws:'8.23.1'}};fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\\n')"
-          npm install --save-dev --save-exact --package-lock-only --ignore-scripts --no-audit --no-fund @cloudflare/vite-plugin@1.72.0 wrangler@4.171.0 vite@8.4.1 typescript-eslint@8.74.0
+          npm install --save-dev --save-exact --package-lock-only --ignore-scripts --no-audit --no-fund @cloudflare/vite-plugin@1.72.0 wrangler@4.171.0 vite@8.4.1 typescript-eslint@8.74.0 @cloudflare/workers-types@5.20261202.1
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund
           npm audit fix --package-lock-only --ignore-scripts --no-fund || test "$?" = 1
           # Reproduce the actual required supply-chain checks, not just audit.
