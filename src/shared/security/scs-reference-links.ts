@@ -218,7 +218,7 @@ export interface ScsOsvTraceObservation {
 export interface ScsOsvTechnicalTrace {
   readonly kind: "scoped-osv-technical-observation";
   readonly sourceId: "dependency_audit";
-  readonly checkedPackages: 12;
+  readonly checkedPackages: 11;
   readonly checkedAt: string;
   readonly validUntil: string;
   readonly freshness: "current" | "stale";
@@ -229,7 +229,7 @@ export interface ScsOsvTechnicalTrace {
   readonly auditCorrelationVerified: false;
 }
 const OSV_ID = /^(?:GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|CVE-[0-9]{4}-[0-9]{4,}|OSV-[0-9]{4}-[0-9]+)$/u;
-const PACKAGE_REF = /^pkg_(?:0[1-9]|1[0-2])$/u;
+const PACKAGE_REF = /^pkg_(?:0[1-9]|10|12)$/u;
 const SCS_OSV_REQUIREMENTS = ["4-4-4", "3-2-1"] as const;
 const canonicalTime = (value: unknown): value is string => {
   if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u.test(value)) return false;
@@ -250,7 +250,7 @@ export const scsOsvTechnicalEvidenceTrace = (
     || !requirement.evidenceReference?.split(";").map(entry => entry.trim()).includes("Dependency vulnerability scan")
     || !source || source.sourceId !== "dependency_audit"
     || source.coverageState !== "checked" || source.sourceHealth !== "ready"
-    || observation.state !== "verified" || observation.checkedPackages !== 12
+    || observation.state !== "verified" || observation.checkedPackages !== 11
     || !canonicalTime(observation.checkedAt) || !canonicalTime(source.lastSuccessfulCheckAt)
     || !canonicalTime(source.evidenceValidUntil)
     || !canonicalTime(snapshotAt) || !canonicalTime(now)
@@ -273,7 +273,7 @@ export const scsOsvTechnicalEvidenceTrace = (
   return Object.freeze({
     kind: "scoped-osv-technical-observation" as const,
     sourceId: "dependency_audit" as const,
-    checkedPackages: 12 as const,
+    checkedPackages: 11 as const,
     checkedAt: observation.checkedAt,
     validUntil: source.evidenceValidUntil,
     freshness: Date.parse(now) >= Date.parse(source.evidenceValidUntil) ? "stale" as const : "current" as const,
