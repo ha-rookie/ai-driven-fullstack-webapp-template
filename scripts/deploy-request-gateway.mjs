@@ -114,7 +114,7 @@ function repoName(v){return typeof v==="string"&&/^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-
 export function createGitHubRest({repository,readToken,ledgerToken,fetchImpl=globalThis.fetch,timeoutSignal=()=>globalThis.AbortSignal.timeout(10_000)}){
   if(!repoName(repository)||typeof fetchImpl!=="function")throw new Error("invalid GitHub adapter configuration");
   return async (method,path,body,raw=false)=>{
-    const read=method==="GET"&&/^(?:issues\/[1-9]\d*|issues\/comments\/[1-9]\d*|git\/ref\/heads\/(?:main|deploy-request-ledger)|git\/commits\/[a-f0-9]{40}|git\/trees\/[a-f0-9]{40}|git\/blobs\/[a-f0-9]{40})$/.test(path);
+    const read=method==="GET"&&(/^(?:issues\/[1-9]\d*|issues\/comments\/[1-9]\d*|git\/ref\/heads\/(?:main|deploy-request-ledger)|git\/commits\/[a-f0-9]{40}|git\/trees\/[a-f0-9]{40}|git\/blobs\/[a-f0-9]{40})$/.test(path)||/^actions\/workflows\/(?:ci\.yml|secret-detection\.yml)\/runs\?branch=main&head_sha=[a-f0-9]{40}&per_page=100$/.test(path)||/^actions\/runs\/[1-9]\d*\/attempts\/[1-9]\d*\/jobs\?per_page=100$/.test(path));
     const write=(method==="POST"&&["git/trees","git/commits"].includes(path))||(method==="PATCH"&&path==="git/refs/heads/deploy-request-ledger"&&body?.force===false&&sha40(body.sha));
     if(!read&&!write)throw new Error("GitHub adapter operation denied");
     const credential=read?readToken:ledgerToken;
@@ -239,8 +239,85 @@ async function adapterSelfTest(){
   return count;
 }
 
+
+/** Dormant, GET-only release evidence adapter. Never dispatches workflows.
+ * Acceptance must be independently established by the trusted caller; no
+ * comment, PR success or mere workflow name proves acceptance of main. */
+export async function readGitHubReleaseEvidence({request:q,policy,api,acceptance,now}){
+  try{
+    if(!exactRequest(q)||!Number.isSafeInteger(now)||q.expiresAt<=now||
+       policy?.repositoryId!==q.repositoryId||!validId(policy.ciWorkflowId)||
+       !validId(policy.secretWorkflowId)||policy.ciWorkflowId===policy.secretWorkflowId||
+       acceptance?.verified!==true||acceptance.repositoryId!==q.repositoryId||
+       acceptance.targetSha!==q.targetSha||acceptance.passed!==true||
+       !Number.isSafeInteger(acceptance.observedAt)||acceptance.observedAt>now||
+       now-acceptance.observedAt>60_000||typeof api!=="function")return null;
+    const current=async()=>{
+      const ref=await api("GET","git/ref/heads/main");
+      return ref?.ref===q.ref&&ref.object?.type==="commit"&&ref.object.sha===q.targetSha;
+    };
+    if(!await current())return null;
+    const inspect=async(file,id,jobName)=>{
+      const path="actions/workflows/"+file+"/runs?branch=main&head_sha="+q.targetSha+"&per_page=100";
+      const response=await api("GET",path);
+      if(!Number.isSafeInteger(response?.total_count)||response.total_count<1||response.total_count>100||
+         !Array.isArray(response.workflow_runs)||response.workflow_runs.length!==response.total_count)return false;
+      const validRun=r=>validId(r?.id)&&validId(r.run_attempt)&&r.workflow_id===id&&
+        r.path===".github/workflows/"+file&&r.head_sha===q.targetSha&&r.head_branch==="main"&&
+        r.repository?.id===q.repositoryId&&r.head_repository?.id===q.repositoryId&&
+        ["workflow_dispatch","schedule"].includes(r.event)&&Number.isFinite(Date.parse(r.created_at))&&
+        Date.parse(r.created_at)<=now;
+      if(!response.workflow_runs.every(validRun))return false;
+      const ordered=[...response.workflow_runs].sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at)||b.id-a.id);
+      if(new Set(ordered.map(r=>r.id)).size!==ordered.length)return false;
+      const run=ordered[0];
+      if(run.status!=="completed"||run.conclusion!=="success"||
+         !Number.isFinite(Date.parse(run.updated_at))||Date.parse(run.updated_at)>now||
+         Date.parse(run.updated_at)<Date.parse(run.created_at))return false;
+      const jobs=await api("GET","actions/runs/"+run.id+"/attempts/"+run.run_attempt+"/jobs?per_page=100");
+      if(jobs?.total_count!==1||!Array.isArray(jobs.jobs)||jobs.jobs.length!==1)return false;
+      const job=jobs.jobs[0];
+      return job.name===jobName&&job.run_id===run.id&&job.run_attempt===run.run_attempt&&
+        job.head_sha===q.targetSha&&job.status==="completed"&&job.conclusion==="success"&&
+        Array.isArray(job.steps)&&job.steps.length>0&&
+        job.steps.every(s=>s.status==="completed"&&["success","skipped"].includes(s.conclusion))&&
+        job.steps.some(s=>s.name===(file==="ci.yml"?"Verify work selection against main Roadmap focus":"Scan tracked files for secret candidates")&&s.conclusion==="success");
+    };
+    const [ci,secret]=await Promise.all([inspect("ci.yml",policy.ciWorkflowId,"validate"),inspect("secret-detection.yml",policy.secretWorkflowId,"scan-secrets")]);
+    if(!ci||!secret||!await current())return null;
+    return {verified:true,repositoryId:q.repositoryId,ref:q.ref,mainSha:q.targetSha,
+      ciSha:q.targetSha,validationSha:q.targetSha,requiredCiPassed:true,secretDetectionPassed:true,
+      acceptancePassed:true,observedAt:now};
+  }catch{return null;}
+}
+async function releaseSelfTest(){
+  const now=Date.parse("2026-01-01T00:00:30Z"),t="2026-01-01T00:00:00Z",sha="a".repeat(40);
+  const q={version:1,requestId:"b".repeat(32),repositoryId:11,ref:"refs/heads/main",targetSha:sha,environment:"preview",expiresAt:now+10000};
+  const policy={repositoryId:11,ciWorkflowId:31,secretWorkflowId:32},acceptance={verified:true,repositoryId:11,targetSha:sha,passed:true,observedAt:now};
+  const run=(file,id,w)=>({id,run_attempt:1,workflow_id:w,path:".github/workflows/"+file,head_sha:sha,head_branch:"main",repository:{id:11},head_repository:{id:11},event:"workflow_dispatch",created_at:t,updated_at:t,status:"completed",conclusion:"success"});
+  const jobs=(id,name,step)=>({total_count:1,jobs:[{name,run_id:id,run_attempt:1,head_sha:sha,status:"completed",conclusion:"success",steps:[{name:step,status:"completed",conclusion:"success"}]}]});
+  const ci="actions/workflows/ci.yml/runs?branch=main&head_sha="+sha+"&per_page=100",secret="actions/workflows/secret-detection.yml/runs?branch=main&head_sha="+sha+"&per_page=100";
+  const cj="actions/runs/41/attempts/1/jobs?per_page=100",sj="actions/runs/42/attempts/1/jobs?per_page=100",ref="git/ref/heads/main";
+  const baseline={[ref]:{ref:q.ref,object:{type:"commit",sha}},[ci]:{total_count:1,workflow_runs:[run("ci.yml",41,31)]},[secret]:{total_count:1,workflow_runs:[run("secret-detection.yml",42,32)]},[cj]:jobs(41,"validate","Verify work selection against main Roadmap focus"),[sj]:jobs(42,"scan-secrets","Scan tracked files for secret candidates")};
+  let count=0;
+  const check=(a,b)=>{if(a!==b)throw Error("release evidence fixture "+(count+1));count++;};
+  const read=(patch={},extra={})=>readGitHubReleaseEvidence({request:q,policy,acceptance,now,api:async(method,path)=>{if(method!=="GET")throw Error("write");return {...baseline[path],...patch[path]};},...extra});
+  check((await read())?.verified,true);
+  for(const change of [{head_sha:"c".repeat(40)},{head_branch:"feature"},{event:"pull_request"},{workflow_id:32},{path:".github/workflows/other.yml"},{status:"in_progress"},{conclusion:"failure"},{repository:{id:99}},{head_repository:{id:99}}])check(await read({[ci]:{workflow_runs:[{...baseline[ci].workflow_runs[0],...change}]}}),null);
+  for(const change of [{head_sha:"c".repeat(40)},{run_attempt:2},{conclusion:"failure"},{steps:[]}])check(await read({[sj]:{jobs:[{...baseline[sj].jobs[0],...change}]}}),null);
+  check(await read({[ci]:{total_count:101}}),null);
+  check(await read({[ci]:{total_count:0,workflow_runs:[]}}),null);
+  check(await read({[ci]:{total_count:2,workflow_runs:[baseline[ci].workflow_runs[0],{...baseline[ci].workflow_runs[0],id:43,conclusion:"failure"}]}}),null);
+  check(await read({}, {acceptance:{...acceptance,passed:false}}),null);
+  check(await read({}, {acceptance:{...acceptance,observedAt:now-60001}}),null);
+  check(await read({}, {api:async()=>{throw Error("unavailable");}}),null);
+  let refs=0;check(await read({}, {api:async(_,path)=>path===ref&&++refs===2?{ref:q.ref,object:{type:"commit",sha:"c".repeat(40)}}:baseline[path]}),null);
+  return count;
+}
+
 if (process.argv.includes("--self-test")) {
   const count = await selfTest();
   const adapterCount = await adapterSelfTest();
-  console.log(`[deploy-request-gateway] ${count + adapterCount} assertions PASS (offline fixtures only)`);
+  const releaseCount = await releaseSelfTest();
+  console.log(`[deploy-request-gateway] ${count + adapterCount + releaseCount} assertions PASS (offline fixtures only)`);
 }
