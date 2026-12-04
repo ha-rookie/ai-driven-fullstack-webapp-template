@@ -14,10 +14,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: d0f970ca9305327ce0138c5c1a89a9f9d614ae07
+          ref: 2eb48ac2b90e19b79708e1c8163feee885673827
           persist-credentials: false
       - name: Verify immutable input
-        run: test "$(git rev-parse HEAD)" = "d0f970ca9305327ce0138c5c1a89a9f9d614ae07"
+        run: test "$(git rev-parse HEAD)" = "2eb48ac2b90e19b79708e1c8163feee885673827"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -32,7 +32,13 @@ jobs:
           cp package.json /tmp/dep-evidence/baseline-package.json
           cp package-lock.json /tmp/dep-evidence/baseline-package-lock.json
           npm audit --json > /tmp/dep-evidence/baseline-audit.json || test "$?" = 1
-          npm install --save-dev --save-exact --package-lock-only --ignore-scripts --no-audit --no-fund @cloudflare/vite-plugin@1.62.5 wrangler@4.147.0 vite@8.4.1 typescript-eslint@8.74.0
+          npm view @cloudflare/vite-plugin@1 version --json > /tmp/dep-evidence/plugin-versions.json
+          npm view wrangler@4 version --json > /tmp/dep-evidence/wrangler-versions.json
+          npm view miniflare version --json > /tmp/dep-evidence/miniflare-latest.json
+          npm view sharp version --json > /tmp/dep-evidence/sharp-latest.json
+          npm view undici@7 version --json > /tmp/dep-evidence/undici-versions.json
+          npm view ws@8 version --json > /tmp/dep-evidence/ws-versions.json
+          npm install --save-dev --save-exact --package-lock-only --ignore-scripts --no-audit --no-fund @cloudflare/vite-plugin@1 wrangler@4 vite@8 typescript-eslint@8
           npm audit fix --package-lock-only --ignore-scripts --no-fund || test "$?" = 1
           cp package.json package-lock.json /tmp/dep-evidence/
           npm audit --json > /tmp/dep-evidence/full-audit.json || test "$?" = 1
