@@ -80,7 +80,7 @@ export async function planSelfTest(){
     assert.equal(x.decision,"BLOCKED");assert.equal(x.reasonCodes[0],"github_api_unavailable");assert.equal(x.permittedToExecute,false);
   }
   // Adapter success path and main race; all read calls mocked.
-  const sha="a".repeat(40),value={schemaVersion:1,roadmapIssue:132,enforceFromPrNumber:598,focusIssues:[291],approvedExceptions:[{issue:547,reason:"bounded"}],governanceChangeIssues:[597]};
+  const sha="a".repeat(40),value={schemaVersion:1,roadmapIssue:132,enforceFromPrNumber:598,focusIssues:[291],approvedExceptions:[{issue:547,reason:"User-authorized bounded Phase A read-only exception"}],governanceChangeIssues:[597]};
   const contract={repository,issueNumber,goal:"plan",inScope:["read"],outOfScope:["write"],riskLevel:"MEDIUM",validation:["test"],stopConditions:["unknown"],plannedFiles:["scripts/a.mjs"],exceptionVerified:true};
   const mock=async(_,route)=>{
     if(route==="git/ref/heads/main")return {ref:"refs/heads/main",object:{type:"commit",sha}};

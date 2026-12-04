@@ -89,7 +89,7 @@ export function evaluate({live = {}, policy, contract, budget, requestedAction =
 
 export function decisionSelfTest() {
   const sha = "a".repeat(40), head = "b".repeat(40), repository = "example/repo";
-  const value = {schemaVersion:1,roadmapIssue:132,enforceFromPrNumber:598,focusIssues:[291],approvedExceptions:[{issue:547,reason:"bounded Phase A"},{issue:277,reason:"PR #825 only"}],governanceChangeIssues:[597]};
+  const value = {schemaVersion:1,roadmapIssue:132,enforceFromPrNumber:598,focusIssues:[291],approvedExceptions:[{issue:547,reason:"User-authorized bounded Phase A read-only exception"},{issue:277,reason:"User-authorized exception restricted to PR #825"}],governanceChangeIssues:[597]};
   const policy = {policyRef:sha,value};
   const live = {repository,issueNumber:547,mainSha:sha,complete:true,stable:true,issueState:"open",candidatePrs:[],candidatesComplete:true};
   const contract = {repository,issueNumber:547,goal:"plan",inScope:["read"],outOfScope:["write"],riskLevel:"MEDIUM",validation:["tests"],stopConditions:["unknown"],plannedFiles:["scripts/a.mjs"],exceptionVerified:true,branch:"feat/a"};
