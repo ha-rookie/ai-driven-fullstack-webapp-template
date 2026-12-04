@@ -24,14 +24,14 @@ jobs:
       - name: Checkout actual #822 repair HEAD, not this workflow PR
         uses: actions/checkout@v4
         with:
-          ref: d85c0f2fbe92f14e451be0acd0d57e286c5077d4
+          ref: a53d77a4de29d65a756e89e6d5bead849e9733f9
           persist-credentials: false
 
       - name: Assert exact reviewed commit
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "d85c0f2fbe92f14e451be0acd0d57e286c5077d4"
+          test "$(git rev-parse HEAD)" = "a53d77a4de29d65a756e89e6d5bead849e9733f9"
 
       - name: Set up Node 22
         uses: actions/setup-node@v4
@@ -67,10 +67,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: d85c0f2fbe92f14e451be0acd0d57e286c5077d4
+          ref: a53d77a4de29d65a756e89e6d5bead849e9733f9
           persist-credentials: false
       - name: Assert exact repair commit
-        run: test "$(git rev-parse HEAD)" = "d85c0f2fbe92f14e451be0acd0d57e286c5077d4"
+        run: test "$(git rev-parse HEAD)" = "a53d77a4de29d65a756e89e6d5bead849e9733f9"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -114,14 +114,14 @@ jobs:
       - name: Checkout reviewed #822 HEAD, not this workflow PR
         uses: actions/checkout@v4
         with:
-          ref: d85c0f2fbe92f14e451be0acd0d57e286c5077d4
+          ref: a53d77a4de29d65a756e89e6d5bead849e9733f9
           persist-credentials: false
 
       - name: Assert exact reviewed commit
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "d85c0f2fbe92f14e451be0acd0d57e286c5077d4"
+          test "$(git rev-parse HEAD)" = "a53d77a4de29d65a756e89e6d5bead849e9733f9"
 
       - name: Set up Node 22
         uses: actions/setup-node@v4
