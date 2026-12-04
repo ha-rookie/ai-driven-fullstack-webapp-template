@@ -27,11 +27,6 @@
       "issue": 834,
       "reason": "2026-12-04 user-authorized temporary development dependency audit remediation: package.json and package-lock.json only; prefer existing compatible Dependabot PRs, no audit bypass, required CI, Secret Detection and acceptance remain mandatory."
     }
-,
-    {
-      "issue": 547,
-      "reason": "2026-11-19 user-authorized G1 temporary exception for Issue #547 Phase A READ-ONLY dev-loop decision/plan only, in a separate #597 governance PR. A1 is limited to scripts/dev-loop-decision.mjs, scripts/dev-loop-plan.mjs, scripts/dev-loop-state.mjs and docs/operations/DEVELOPMENT_LOOP_RESUME.md; no autonomous code execution, merges, Actions dispatch, remote D1/migrations, secrets/vars or deployments. Focus #291 remains unchanged; remove #547 in G2 after A1. Phase scope is documented, not technically enforced by the current selection gate."
-    }
   ],
   "governanceChangeIssues": [
     597,

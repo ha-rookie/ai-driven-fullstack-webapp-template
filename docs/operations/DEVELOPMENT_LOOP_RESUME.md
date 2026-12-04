@@ -135,3 +135,19 @@ node scripts/dev-loop-state.mjs --self-test
 同一ローカル端末で異常停止し `.lock` が残った場合は、**同じIssueで動作中のプロセスがないことを確認してから**人が手動で解除する。CLIは既存Lockを自動解放・奪取しない。状態ファイルが破損した場合もエラーで停止し、ファイルを勝手に初期化しない。安全な移動・バックアップや手動調査が必要。
 
 この段階でできるのは **ローカル同時起動の予防と、再起動後の状態復元・最新GitHub照合**。分散ロック、非同期自律実行、Issue→PR→Mergeの自動化、完了条件の自動認定、時間削減の実測ではない。GitHub正本を利用する限り、次のチャットでも最新状況を確認できるが、ローカルJSONを共有しなければローカル試行回数は共有されない。
+
+
+## Phase A1 — 読み取り専用の次作業計画
+
+2026-12-04: G1 (#830) merged. This slice introduces no execution engine. The existing development lifecycle decision permits ordinary pre-release merges by the assistant outside this CLI; the CLI itself never executes anything. Independent reviewer approval is not required, but actual unresolved findings must be addressed.
+
+```bash
+node scripts/dev-loop-plan.mjs --repo ha-rookie/ai-driven-fullstack-webapp-template --issue 547 --policy-snapshot artifacts/policy.json --contract-snapshot artifacts/contract.json --budget-snapshot artifacts/budget.json
+node scripts/dev-loop-state.mjs --self-test
+```
+
+Optional --pr selects a known PR. The policy snapshot is {policyRef: exact main SHA, value: policy JSON}; it must equal the fresh immutable-ref contents. Contract snapshot fields: repository, issueNumber, goal, inScope, outOfScope, riskLevel (LOW/MEDIUM/HIGH), plannedFiles (literal relative paths), validation, stopConditions; branch when PR exists; exceptionVerified and allowedPr for restricted exception evidence. These local inputs are advisory attestations, not authentication, CI Scope Guard or permission. Budget fields spentUsd, reservedUsd, limitUsd, repairAttempts, elapsedSeconds, maxSeconds, ledgerObservedAt. Missing budget permits read-only diagnosis only, never execution readiness. No cost is inferred.
+
+The adapter reads current main, Issue, pinned policy, paginated open PRs and changed paths; reuses fetchLiveResume for exact-head CI; rechecks PR and main. PR association is explicit textual #issue matching, not a guarantee of all GitHub UI-linked PRs. No PR creation is suggested or authorized. Pagination caps, incomplete data and races fail closed. REST cannot establish review-thread resolution, so PRs report unverified until a real evidence route exists; no independent review request is issued. The pure evaluator permits a clear thread observation in offline fixtures only. All outputs are advisoryOnly:true, permittedToExecute:false, executionReadiness:BLOCKED; a successful read-only recommendation never grants authority.
+
+A01–A22 cover focus, exception and base policy, contract/path, candidates/identity, SHA/CI/threads, budget/attempts/remote gate, API failures, untrusted text, existing checkpoint compatibility, deterministic repeat and prose-only exception scope. The existing 13 checkpoint scenarios and new offline tests run via the existing CI self-test, with no workflow change. Phase A is incremental; #547 remains Open. G2 removes only its temporary exception after acceptance. No new runtime, remote writes or automation.

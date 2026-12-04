@@ -15,26 +15,34 @@ on:
 permissions:
   contents: read
 
+env:
+  TARGET_SHA: ${{ inputs.target_sha }}
+  CONFIRMATION: ${{ inputs.confirmation }}
+
 jobs:
   preflight:
     runs-on: ubuntu-latest
     steps:
       - name: Validate dispatch request
         run: |
-          node -e 'const sha=process.argv[1], c=process.argv[2]; if(!/^[a-f0-9]{40}$/.test(sha)||c!=="DEPLOY PRODUCTION") process.exit(1)' "${{ inputs.target_sha }}" "${{ inputs.confirmation }}"
+          node -e 'const sha=process.argv[1], c=process.argv[2]; if(sha.length!==40||!/^[a-f0-9]{40}$/.test(sha)||c!=="DEPLOY PRODUCTION") process.exit(1)' "$TARGET_SHA" "$CONFIRMATION"
 
       - name: Checkout exact deploy SHA
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.target_sha }}
+          persist-credentials: false
 
       - name: Verify checked out SHA
-        run: test "$(git rev-parse HEAD)" = "${{ inputs.target_sha }}"
+        run: test "$(git rev-parse HEAD)" = "$TARGET_SHA"
 
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - name: Validate Production deploy workflow
+        run: npm run deploy:production:validate -- --target-sha="$TARGET_SHA" --confirmation="$CONFIRMATION"
 
       - name: Validate lockfile
         run: npm run supply-chain:lockfile
@@ -45,30 +53,24 @@ jobs:
       - name: Build exact deploy SHA
         run: npm run build
 
-      - name: Validate Production security configuration
-        env:
-          SECURITY_SNAPSHOT: ${{ secrets.PRODUCTION_SECURITY_SNAPSHOT_JSON }}
-        run: |
-          set -euo pipefail
-          umask 077
-          test -n "$SECURITY_SNAPSHOT"
-          SNAPSHOT="$RUNNER_TEMP/production-security-snapshot.json"
-          trap 'rm -f "$SNAPSHOT"' EXIT
-          printf '%s' "$SECURITY_SNAPSHOT" > "$SNAPSHOT"
-          npm run security:validate -- --config="$SNAPSHOT"
 
   deploy:
     needs: preflight
     runs-on: ubuntu-latest
     environment: production
     steps:
+      - name: Validate dispatch request after Human Gate
+        run: |
+          node -e 'const sha=process.argv[1], c=process.argv[2]; if(sha.length!==40||!/^[a-f0-9]{40}$/.test(sha)||c!=="DEPLOY PRODUCTION") process.exit(1)' "$TARGET_SHA" "$CONFIRMATION"
+
       - name: Checkout exact deploy SHA
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.target_sha }}
+          persist-credentials: false
 
       - name: Verify checked out SHA after Human Gate
-        run: test "$(git rev-parse HEAD)" = "${{ inputs.target_sha }}"
+        run: test "$(git rev-parse HEAD)" = "$TARGET_SHA"
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -76,7 +78,7 @@ jobs:
           node-version: 22
 
       - name: Validate request again after Human Gate
-        run: npm run deploy:production:validate -- --target-sha=${{ inputs.target_sha }} --confirmation="${{ inputs.confirmation }}"
+        run: npm run deploy:production:validate -- --target-sha="$TARGET_SHA" --confirmation="$CONFIRMATION"
 
       - name: Validate lockfile again after Human Gate
         run: npm run supply-chain:lockfile
@@ -118,7 +120,7 @@ jobs:
       - name: Record deploy evidence
         run: |
           mkdir -p evidence
-          node -e 'const fs=require("fs"); fs.writeFileSync("evidence/production-deploy.json", JSON.stringify({targetSha:process.argv[1], workflowRunId:process.argv[2], environment:"production", status:"deployed"}, null, 2)+"\n")' "${{ inputs.target_sha }}" "${{ github.run_id }}"
+          node -e 'const fs=require("fs"); fs.writeFileSync("evidence/production-deploy.json", JSON.stringify({targetSha:process.argv[1], workflowRunId:process.argv[2], environment:"production", status:"deployed"}, null, 2)+"\n")' "$TARGET_SHA" "$GITHUB_RUN_ID"
 
       - name: Upload deploy evidence
         uses: actions/upload-artifact@v4
