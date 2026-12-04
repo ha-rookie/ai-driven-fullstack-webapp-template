@@ -79,7 +79,7 @@ test("#291 authenticated table request budget and operation timing",async({page}
  const density=panel.getByRole("combobox",{name:"出張テーブル表示密度"});
  const status=panel.getByRole("combobox",{name:"出張テーブル状態"});
  const size=panel.getByRole("combobox",{name:"出張テーブルページ件数"});
- const sort=panel.getByRole("combobox",{name:"出張テーブルソート"});
+ const sort=panel.getByRole("combobox",{name:"出張テーブルソート",exact:true});
  const ready=async()=>{
   await expect(panel.getByText("一覧を読み込んでいます…",{exact:true})).toHaveCount(0);
   await expect(panel.getByRole("alert")).toHaveCount(0);
