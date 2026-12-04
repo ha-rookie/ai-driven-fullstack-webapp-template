@@ -106,7 +106,8 @@ test("#420 OSV SCS linkage fails closed on unverified sources, unrelated mapping
   const valid = scsOsvTechnicalEvidenceTrace(req, source, observation, snapshotAt, snapshotAt);
   assert.ok(valid);
   // A new reviewed entry must be traced, whereas unknown entries remain untrusted.
-  assert.equal(reviewedPackageCount, 17);
+  assert.equal(reviewedPackageCount, 16);
+  assert.equal(reviewedPackageRefs.has("pkg_11"), false);
   assert.equal(reviewedPackageRefs.size, reviewedPackageCount);
   assert.ok(reviewedPackageRefs.has("pkg_17"));
   assert.equal(valid.checkedPackages, reviewedPackageCount);
@@ -130,6 +131,7 @@ test("#420 OSV SCS linkage fails closed on unverified sources, unrelated mapping
   assert.equal(deny(req, source, { ...observation, advisories: [
     { packageRef: "pkg_99", advisoryId: "GHSA-aaaa-bbbb-cccc" },
   ] }), null);
+  assert.equal(deny(req, source, { ...observation, advisories: [{ packageRef: "pkg_11", advisoryId: "GHSA-aaaa-bbbb-cccc" }] }), null);
   assert.equal(deny(req, source, { ...observation, advisoryCount: 0 }), null);
   assert.equal(deny(req, source, { ...observation, advisories: [
     { packageRef: "pkg_01", advisoryId: "javascript:alert(1)" },

@@ -146,7 +146,7 @@ const isOsvFindingSnapshot = (value: Snapshot): value is OsvSnapshot => {
   if (items.length !== scope.advisories.length) return false;
   return scope.advisories.every((a, i) => {
     const finding = items[i];
-    return /^pkg_[0-9]{2}$/u.test(a.packageRef)
+    return runtimeInventory.packages.some(pkg => pkg.ref === a.packageRef)
       && /^(?:GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|CVE-[0-9]{4}-[0-9]{4,}|OSV-[0-9]{4}-[0-9]+)$/u.test(a.advisoryId)
       && finding.ruleId === "osv_advisory_" + i && finding.sourceId === "dependency_audit"
       && finding.resourceRef === a.packageRef && finding.category === "dependency"
