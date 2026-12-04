@@ -24,14 +24,14 @@ jobs:
       - name: Checkout actual #822 repair HEAD, not this workflow PR
         uses: actions/checkout@v4
         with:
-          ref: ebaab1a81748280d193db055d4838cf00bb96d18
+          ref: defbffe2c042cc9d3fbbe873d5e8f9ae86b41ed6
           persist-credentials: false
 
       - name: Assert exact reviewed commit
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "ebaab1a81748280d193db055d4838cf00bb96d18"
+          test "$(git rev-parse HEAD)" = "defbffe2c042cc9d3fbbe873d5e8f9ae86b41ed6"
 
       - name: Set up Node 22
         uses: actions/setup-node@v4
@@ -59,6 +59,38 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  authenticated-table:
+    name: Authenticated table request and timing evidence
+    if: github.event.pull_request.head.ref == 'ci/291-fixed-sha-browser-performance-20261114'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: defbffe2c042cc9d3fbbe873d5e8f9ae86b41ed6
+          persist-credentials: false
+      - name: Assert exact repair commit
+        run: test "$(git rev-parse HEAD)" = "defbffe2c042cc9d3fbbe873d5e8f9ae86b41ed6"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install locked dependencies and pinned test runner
+        run: |
+          npm ci
+          npm install --no-save --package-lock=false @playwright/test@1.63.0
+      - run: npx playwright install --with-deps chromium
+      - name: Measure authenticated Data Table on both viewports
+        run: npx playwright test e2e/tests/workhub-data-table.spec.ts --grep "authenticated table request budget" --project=desktop-chromium --project=mobile-chromium
+      - name: Upload table measurement attachments
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue-291-authenticated-table-evidence
+          path: test-results/browser-e2e/
+          if-no-files-found: warn
+          retention-days: 7
+
   frontend-performance:
     name: Frontend bundle and desktop/mobile #60 evidence
     if: github.event.pull_request.head.ref == 'ci/291-fixed-sha-browser-performance-20261114'
@@ -68,14 +100,14 @@ jobs:
       - name: Checkout reviewed #822 HEAD, not this workflow PR
         uses: actions/checkout@v4
         with:
-          ref: ebaab1a81748280d193db055d4838cf00bb96d18
+          ref: defbffe2c042cc9d3fbbe873d5e8f9ae86b41ed6
           persist-credentials: false
 
       - name: Assert exact reviewed commit
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "ebaab1a81748280d193db055d4838cf00bb96d18"
+          test "$(git rev-parse HEAD)" = "defbffe2c042cc9d3fbbe873d5e8f9ae86b41ed6"
 
       - name: Set up Node 22
         uses: actions/setup-node@v4
