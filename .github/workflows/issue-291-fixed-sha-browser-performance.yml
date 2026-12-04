@@ -15,75 +15,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  dependency-reconcile:
-    name: Resolve audited main plus pinned TanStack dependency
-    if: github.event.pull_request.head.ref == 'ci/291-fixed-sha-browser-performance-20261114'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 2cf788ac5910f7370bfe37b275046832c3df7c24
-          persist-credentials: false
-      - name: Verify exact audited baseline
-        run: test "$(git rev-parse HEAD)" = "2cf788ac5910f7370bfe37b275046832c3df7c24"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Resolve and validate real npm candidate
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p /tmp/table-deps
-          cp package.json /tmp/table-deps/base-package.json
-          cp package-lock.json /tmp/table-deps/base-lock.json
-          npm install --save-exact --package-lock-only --ignore-scripts --no-audit --no-fund @tanstack/react-table@9.3.1
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm ls --all --json > /tmp/table-deps/full-tree.json
-          npm sbom --sbom-format=cyclonedx > /tmp/table-deps/sbom.json
-          npm audit --json > /tmp/table-deps/audit.json
-          npm audit --omit=dev --json > /tmp/table-deps/runtime-audit.json
-          cp package.json package-lock.json /tmp/table-deps/
-          node --input-type=module <<'NODE'
-          import fs from 'node:fs';
-          import assert from 'node:assert/strict';
-          const dir='/tmp/table-deps/';
-          const read=n=>JSON.parse(fs.readFileSync(dir+n,'utf8'));
-          const old=read('base-package.json'), next=read('package.json');
-          assert.equal(next.dependencies['@tanstack/react-table'],'9.3.1');
-          const {['@tanstack/react-table']:table,...other}=next.dependencies;
-          assert.deepEqual({...next,dependencies:other},old);
-          const a=read('base-lock.json').packages,b=read('package-lock.json').packages;
-          assert.deepEqual(b[''].dependencies,next.dependencies);
-          assert.deepEqual(b[''].devDependencies,next.devDependencies);
-          const keys=[...new Set([...Object.keys(a),...Object.keys(b)])].filter(k=>JSON.stringify(a[k])!==JSON.stringify(b[k]));
-          const expected={'node_modules/@tanstack/react-table':'9.3.1','node_modules/@tanstack/react-table/node_modules/@tanstack/react-store':'0.11.4','node_modules/@tanstack/store':'0.11.3','node_modules/@tanstack/table-core':'9.3.1','node_modules/use-sync-external-store':'1.7.0'};
-          const classification=['node_modules/@types/react','node_modules/csstype'];
-          assert.deepEqual(keys.filter(Boolean).sort(),[...Object.keys(expected),...classification].sort());
-          for(const [k,v] of Object.entries(expected))assert.ok(!a[k]&&b[k]?.version===v&&!b[k].dev&&!b[k].optional&&!b[k].devOptional);
-          for(const k of classification){
-            assert.equal(a[k].dev,true);
-            assert.equal(b[k].devOptional,true);
-            const {dev,...before}=a[k],{devOptional,...after}=b[k];
-            assert.deepEqual(before,after);
-          }
-          assert.equal(read('audit.json').metadata.vulnerabilities.total,0);
-          assert.equal(read('runtime-audit.json').metadata.vulnerabilities.total,0);
-          console.log('Exact audited baseline + five new runtime entries and two type-only classification deltas verified');
-          for(const name of ['package.json','package-lock.json']){
-            const bytes=fs.readFileSync(dir+name),base64=bytes.toString('base64');
-            for(let i=0;i<base64.length;i+=3000)console.log('CANDIDATE_CHUNK '+name+' '+i/3000+' '+base64.slice(i,i+3000));
-            console.log('CANDIDATE_LENGTH '+name+' '+bytes.length);
-          }
-          NODE
-      - name: Upload exact resolver evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: issue-291-resolver-evidence
-          path: /tmp/table-deps/
-          retention-days: 7
-
   full-browser:
     name: Full desktop and mobile Chromium
     if: github.event.pull_request.head.ref == 'ci/291-fixed-sha-browser-performance-20261114'
@@ -93,14 +24,14 @@ jobs:
       - name: Checkout actual #822 repair HEAD, not this workflow PR
         uses: actions/checkout@v4
         with:
-          ref: 8429c35254594cc5982b097898988f5a862c39b2
+          ref: d85c0f2fbe92f14e451be0acd0d57e286c5077d4
           persist-credentials: false
 
       - name: Assert exact reviewed commit
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "8429c35254594cc5982b097898988f5a862c39b2"
+          test "$(git rev-parse HEAD)" = "d85c0f2fbe92f14e451be0acd0d57e286c5077d4"
 
       - name: Set up Node 22
         uses: actions/setup-node@v4
@@ -136,10 +67,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 8429c35254594cc5982b097898988f5a862c39b2
+          ref: d85c0f2fbe92f14e451be0acd0d57e286c5077d4
           persist-credentials: false
       - name: Assert exact repair commit
-        run: test "$(git rev-parse HEAD)" = "8429c35254594cc5982b097898988f5a862c39b2"
+        run: test "$(git rev-parse HEAD)" = "d85c0f2fbe92f14e451be0acd0d57e286c5077d4"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -183,14 +114,14 @@ jobs:
       - name: Checkout reviewed #822 HEAD, not this workflow PR
         uses: actions/checkout@v4
         with:
-          ref: 8429c35254594cc5982b097898988f5a862c39b2
+          ref: d85c0f2fbe92f14e451be0acd0d57e286c5077d4
           persist-credentials: false
 
       - name: Assert exact reviewed commit
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "8429c35254594cc5982b097898988f5a862c39b2"
+          test "$(git rev-parse HEAD)" = "d85c0f2fbe92f14e451be0acd0d57e286c5077d4"
 
       - name: Set up Node 22
         uses: actions/setup-node@v4
