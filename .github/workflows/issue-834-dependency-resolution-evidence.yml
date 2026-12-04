@@ -44,11 +44,16 @@ jobs:
           npm view sharp version --json > /tmp/dep-evidence/sharp-latest.json
           npm view undici@7 version --json > /tmp/dep-evidence/undici-versions.json
           npm view ws@8 version --json > /tmp/dep-evidence/ws-versions.json
-          npm install --save-dev --save-exact --package-lock-only --ignore-scripts --no-audit --no-fund @cloudflare/vite-plugin@1.72.0 wrangler@4.171.0 vite@8.4.1 typescript-eslint@8.74.0
           # Scoped candidate only; never automatically adopt.
-          node --input-type=module -e "import fs from 'node:fs';const p=JSON.parse(fs.readFileSync('package.json'));if(p.overrides)throw Error('existing overrides');p.overrides={'@cloudflare/vite-plugin':{ws:'8.23.1',wrangler:'4.171.0'},miniflare:{ws:'8.23.1'}};fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\\n')"
+          node --input-type=module -e "import fs from 'node:fs';const p=JSON.parse(fs.readFileSync('package.json'));if(p.overrides)throw Error('existing overrides');p.overrides={'@cloudflare/vite-plugin':{ws:'8.23.1'},miniflare:{ws:'8.23.1'}};fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\\n')"
+          npm install --save-dev --save-exact --package-lock-only --ignore-scripts --no-audit --no-fund @cloudflare/vite-plugin@1.72.0 wrangler@4.171.0 vite@8.4.1 typescript-eslint@8.74.0
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund
           npm audit fix --package-lock-only --ignore-scripts --no-fund || test "$?" = 1
+          # Reproduce the actual required supply-chain checks, not just audit.
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm ls --all --json > /tmp/dep-evidence/full-installed-tree.json
+          npm sbom --sbom-format=cyclonedx > /tmp/dep-evidence/cyclonedx.json
+          rm -rf node_modules
           cp package.json package-lock.json /tmp/dep-evidence/
           npm ci --omit=dev --ignore-scripts --no-audit --no-fund
           npm ls --all --omit=dev --json > /tmp/dep-evidence/candidate-runtime-tree.json
@@ -69,7 +74,7 @@ jobs:
           console.log(JSON.stringify(evidence));
           const {overrides,...rest}=next;
           assert.deepEqual({...rest,devDependencies:old.devDependencies},old);
-          assert.deepEqual(overrides,{'@cloudflare/vite-plugin':{ws:'8.23.1',wrangler:'4.171.0'},miniflare:{ws:'8.23.1'}});
+          assert.deepEqual(overrides,{'@cloudflare/vite-plugin':{ws:'8.23.1'},miniflare:{ws:'8.23.1'}});
           assert.ok(Object.entries(b.packages).filter(([k])=>['/ws','/miniflare','/wrangler','/@cloudflare/vite-plugin'].some(s=>k.endsWith(s))).every(([,v])=>v.dev===true),'override affected runtime dependency');
           assert.deepEqual(b.packages[''].dependencies,next.dependencies);
           assert.deepEqual(b.packages[''].devDependencies,next.devDependencies);
