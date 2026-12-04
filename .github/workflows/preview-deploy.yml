@@ -15,6 +15,10 @@ on:
 permissions:
   contents: read
 
+env:
+  TARGET_SHA: ${{ inputs.target_sha }}
+  CONFIRMATION: ${{ inputs.confirmation }}
+
 concurrency:
   group: preview-deploy
   cancel-in-progress: false
@@ -25,15 +29,16 @@ jobs:
     steps:
       - name: Validate dispatch request
         run: |
-          node -e 'const sha=process.argv[1], c=process.argv[2]; if(!/^[a-f0-9]{40}$/.test(sha)||c!=="DEPLOY PREVIEW") process.exit(1)' "${{ inputs.target_sha }}" "${{ inputs.confirmation }}"
+          node -e 'const sha=process.argv[1], c=process.argv[2]; if(sha.length!==40||!/^[a-f0-9]{40}$/.test(sha)||c!=="DEPLOY PREVIEW") process.exit(1)' "$TARGET_SHA" "$CONFIRMATION"
 
       - name: Checkout exact deploy SHA
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.target_sha }}
+          persist-credentials: false
 
       - name: Verify checked out SHA
-        run: test "$(git rev-parse HEAD)" = "${{ inputs.target_sha }}"
+        run: test "$(git rev-parse HEAD)" = "$TARGET_SHA"
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -41,7 +46,7 @@ jobs:
           node-version: 22
 
       - name: Validate Preview deploy workflow
-        run: npm run deploy:preview:validate -- --target-sha=${{ inputs.target_sha }} --confirmation="${{ inputs.confirmation }}"
+        run: npm run deploy:preview:validate -- --target-sha="$TARGET_SHA" --confirmation="$CONFIRMATION"
 
       - name: Validate lockfile
         run: npm run supply-chain:lockfile
@@ -60,13 +65,18 @@ jobs:
       PREVIEW_DATABASE_ID: f1ce1268-2be2-4a20-ab10-a94c32feee64
       RUNTIME_ENVIRONMENT: preview
     steps:
+      - name: Validate dispatch request after Human Gate
+        run: |
+          node -e 'const sha=process.argv[1], c=process.argv[2]; if(sha.length!==40||!/^[a-f0-9]{40}$/.test(sha)||c!=="DEPLOY PREVIEW") process.exit(1)' "$TARGET_SHA" "$CONFIRMATION"
+
       - name: Checkout exact deploy SHA
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.target_sha }}
+          persist-credentials: false
 
       - name: Verify checked out SHA after Human Gate
-        run: test "$(git rev-parse HEAD)" = "${{ inputs.target_sha }}"
+        run: test "$(git rev-parse HEAD)" = "$TARGET_SHA"
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -74,7 +84,7 @@ jobs:
           node-version: 22
 
       - name: Validate request again after Human Gate
-        run: npm run deploy:preview:validate -- --target-sha=${{ inputs.target_sha }} --confirmation="${{ inputs.confirmation }}"
+        run: npm run deploy:preview:validate -- --target-sha="$TARGET_SHA" --confirmation="$CONFIRMATION"
 
       - name: Validate lockfile again after Human Gate
         run: npm run supply-chain:lockfile
@@ -108,7 +118,7 @@ jobs:
       - name: Record deploy evidence
         run: |
           mkdir -p evidence
-          node -e 'const fs=require("fs"); fs.writeFileSync("evidence/preview-deploy.json", JSON.stringify({targetSha:process.argv[1], workflowRunId:process.argv[2], environment:"preview", previewDatabaseId:process.argv[3], status:"deployed"}, null, 2)+"\n")' "${{ inputs.target_sha }}" "${{ github.run_id }}" "$PREVIEW_DATABASE_ID"
+          node -e 'const fs=require("fs"); fs.writeFileSync("evidence/preview-deploy.json", JSON.stringify({targetSha:process.argv[1], workflowRunId:process.argv[2], environment:"preview", previewDatabaseId:process.argv[3], status:"deployed"}, null, 2)+"\n")' "$TARGET_SHA" "$GITHUB_RUN_ID" "$PREVIEW_DATABASE_ID"
 
       - name: Upload deploy evidence
         uses: actions/upload-artifact@v4
