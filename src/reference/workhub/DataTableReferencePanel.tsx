@@ -196,10 +196,10 @@ export default function DataTableReferencePanel(){
   {load==="loading"?<p role="status">一覧を読み込んでいます…</p>:
    load==="error"?<p role="alert">申請一覧を取得できません。0件とは限りません。</p>:
    items.length===0?<p className="workhub-empty-state" role="status">この検索条件に一致する申請はありません。</p>:
-   <div className="workhub-table-scroll"><table className={pref.density==="compact"?"is-compact":""}>
-    <thead>{table.getHeaderGroups().map(g=><tr key={g.id}>{g.headers.map(h=><th key={h.id} scope="col" style={{width:pref.columnWidths[h.column.id]??def.columns.find(c=>c.key===h.column.id)?.width}}>
+   <div className="workhub-table-scroll" role="region" aria-label="出張申請一覧のスクロール領域" tabIndex={0}><table className={pref.density==="compact"?"is-compact":""}>
+    <thead>{table.getHeaderGroups().map(g=><tr key={g.id}>{g.headers.map(h=><th key={h.id} scope="col" aria-sort={h.column.id===sort?(direction==="asc"?"ascending":"descending"):undefined} style={{width:pref.columnWidths[h.column.id]??def.columns.find(c=>c.key===h.column.id)?.width}}>
      {labels[h.column.id]??h.column.id}</th>)}</tr>)}</thead>
-    <tbody>{table.getRowModel().rows.map(row=><tr key={row.id}>{row.getAllCells().map(cell=><td key={cell.id}>{String(cell.getValue()??"")}</td>)}</tr>)}</tbody>
+    <tbody>{table.getRowModel().rows.map(row=><tr key={row.id}>{row.getAllCells().map(cell=><td key={cell.id}>{cell.column.id==="updatedAt"&&typeof cell.getValue()==="string"?new Date(String(cell.getValue())).toLocaleString(locale):String(cell.getValue()??"")}</td>)}</tr>)}</tbody>
    </table></div>}
   <div className="workhub-table-pagination">
    <button type="button" disabled={!cursor||load!=="ready"} onClick={()=>setCursor(null)}>先頭へ戻る</button>

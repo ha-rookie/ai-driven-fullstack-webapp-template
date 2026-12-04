@@ -108,8 +108,27 @@ test("#291 authenticated table request budget and operation timing",async({page}
   return body;
  };
  const filtered=await measure("filter",()=>status.selectOption("draft"),u=>u.searchParams.get("filter.status")==="draft"&&!u.searchParams.has("cursor"));
- if(requirePopulatedFixture){expect(filtered.items).toHaveLength(filtered.pagination.limit);expect(filtered.pagination.nextCursor).toBeTruthy();}
+ if(requirePopulatedFixture){
+  expect(filtered.items).toHaveLength(filtered.pagination.limit);expect(filtered.pagination.nextCursor).toBeTruthy();
+  const region=panel.getByRole("region",{name:"出張申請一覧のスクロール領域"});
+  await expect(region).toBeVisible();
+  await expect(region).toHaveAttribute("tabindex","0");
+  await expect(region.getByRole("columnheader",{name:"更新日"})).toHaveAttribute("aria-sort","descending");
+  await region.focus();
+  await expect(region).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(region).not.toBeFocused();
+ }
  await measure("sort",()=>sort.selectOption("id"),u=>u.searchParams.get("sort")==="id"&&!u.searchParams.has("cursor"));
+ if(requirePopulatedFixture){
+  const header=panel.getByRole("columnheader",{name:"更新日"});
+  await expect(header).not.toHaveAttribute("aria-sort",/ascending|descending/u);
+  await panel.locator("details summary").click();
+  await panel.getByRole("checkbox",{name:"識別番号",exact:true}).check();
+  await expect(panel.getByRole("columnheader",{name:"識別番号"})).toHaveAttribute("aria-sort","descending");
+  await panel.getByRole("checkbox",{name:"識別番号",exact:true}).uncheck();
+  await panel.locator("details summary").click();
+ }
  const nextSize=(await size.inputValue())==="10"?"20":"10";
  await measure("page-size",()=>size.selectOption(nextSize),u=>u.searchParams.get("limit")===nextSize&&!u.searchParams.has("cursor"));
  const firstPage=await measure("refresh",()=>panel.getByRole("button",{name:"一覧を再取得"}).click(),u=>!u.searchParams.has("cursor"));

@@ -14,3 +14,5 @@
 .workhub-table-scroll th{background:var(--workhub-muted,#f2f6f8);font-weight:700}
 .workhub-table-saved{margin-top:18px;padding:12px;border:1px solid var(--workhub-border,#ccd7df);border-radius:12px}
 @media(max-width:480px){.workhub-table-foundation{padding:12px}.workhub-table-controls>*{flex:1 1 135px}.workhub-table-scroll table{min-width:520px}}
+
+.workhub-table-scroll:focus-visible{outline:3px solid var(--workhub-focus,#2c92a0);outline-offset:3px}
