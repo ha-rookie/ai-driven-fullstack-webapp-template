@@ -21,10 +21,10 @@ const csrf=async()=>{
  if(!j.csrfToken)throw new Error("CSRF token unavailable");
  return j.csrfToken;
 };
-const api=async<T,>(url:string,method="GET",body?:unknown):Promise<T>=>{
+const api=async<T,>(url:string,method="GET",body?:unknown,signal?:AbortSignal):Promise<T>=>{
  const headers:Record<string,string>={};
  if(method!=="GET"){headers["content-type"]="application/json";headers["x-csrf-token"]=await csrf()}
- const r=await fetch(url,{method,headers,body:body===undefined?undefined:JSON.stringify(body),credentials:"same-origin",cache:"no-store"});
+ const r=await fetch(url,{method,headers,body:body===undefined?undefined:JSON.stringify(body),credentials:"same-origin",cache:"no-store",signal});
  if(!r.ok)throw new Error(r.status===409?"別の操作で設定が更新されました。再読み込みしてください。":r.status===403?"この設定を操作する権限がありません。":"一覧・保存ビューを取得または保存できませんでした（HTTP "+r.status+"）");
  return r.json() as Promise<T>;
 };
@@ -38,6 +38,7 @@ export default function DataTableReferencePanel(){
  const [direction,setDirection]=useState<SortDirection>(initial.direction);
  const [status,setStatus]=useState(initial.status);
  const [cursor,setCursor]=useState<string|null>(null);
+ const [refreshVersion,setRefreshVersion]=useState(0);
  const [nextCursor,setNextCursor]=useState<string|null>(null);
  const [items,setItems]=useState<readonly WorkhubTableRow[]>([]);
  const [load,setLoad]=useState<"loading"|"ready"|"error">("loading");
@@ -49,30 +50,32 @@ export default function DataTableReferencePanel(){
  // StrictMode can start overlapping bootstrap reads. An obsolete response must
  // never overwrite the user's edits after the current read has made them editable.
  useEffect(()=>{
-  let active=true;
+  const controller=new AbortController();
   void Promise.all([
-   api<{preference:TablePreference}>("/api/workhub/table-preferences"),
-   api<{views:SavedView[]}>("/api/workhub/saved-views"),
+   api<{preference:TablePreference}>("/api/workhub/table-preferences","GET",undefined,controller.signal),
+   api<{views:SavedView[]}>("/api/workhub/saved-views","GET",undefined,controller.signal),
   ]).then(([p,v])=>{
-   if(!active)return;
+   if(controller.signal.aborted)return;
    setPref(p.preference);setViews(v.views);setSavedLoad("ready");
   }).catch(()=>{
-   if(active){setSavedLoad("error");setMessage("保存済み設定を取得できません。0件とは限りません。")}
+   if(!controller.signal.aborted){setSavedLoad("error");setMessage("保存済み設定を取得できません。0件とは限りません。")}
   });
-  return()=>{active=false};
+  return()=>controller.abort();
  },[]);
  useEffect(()=>{
+  // Wait for the persisted page size before the initial query.
+  if(savedLoad==="loading")return;
   const search=new URLSearchParams({sort,direction,limit:String(pref.pageSize)});
   if(status)search.set("filter.status",status);
   if(cursor)search.set("cursor",cursor);
   const controller=new AbortController();
   setLoad("loading");
   void api<{items:WorkhubTableRow[];pagination:{nextCursor:string|null;limit:number;hasMore:boolean}}>(
-   "/api/workhub/table/travel?"+search.toString(),
+   "/api/workhub/table/travel?"+search.toString(),"GET",undefined,controller.signal,
   ).then(v=>{if(controller.signal.aborted)return;setItems(v.items);setNextCursor(v.pagination.nextCursor);setLoad("ready")})
   .catch(()=>{if(controller.signal.aborted)return;setItems([]);setLoad("error")});
   return()=>controller.abort();
- },[sort,direction,status,cursor,pref.pageSize]);
+ },[sort,direction,status,cursor,pref.pageSize,savedLoad,refreshVersion]);
  useEffect(()=>{
   if(typeof window==="undefined")return;
   const u=new URL(window.location.href);
@@ -88,13 +91,11 @@ export default function DataTableReferencePanel(){
   if(target!==window.location.pathname+window.location.search+window.location.hash)
    window.history.replaceState(window.history.state,"",target);
  },[sort,direction,status,cursor]);
- const refresh=()=>{setCursor(null);setMessage("");setLoad("loading");
-  // force a GET even when state has not changed by refreshing the page's source.
-  const q=new URLSearchParams({sort,direction,limit:String(pref.pageSize)});
-  if(status)q.set("filter.status",status);
-  void api<{items:WorkhubTableRow[];pagination:{nextCursor:string|null}}>("/api/workhub/table/travel?"+q.toString())
-   .then(v=>{setItems(v.items);setNextCursor(v.pagination.nextCursor);setLoad("ready")})
-   .catch(()=>setLoad("error"));
+ const refresh=()=>{
+  setCursor(null);setMessage("");
+  // The query effect owns all list reads, including refresh from page 2.
+  // Batched cursor reset and revision update trigger only one new GET.
+  setRefreshVersion(v=>v+1);
  };
  const columns=useMemo(()=>{
   const keys=pref.columnOrder.filter(k=>pref.visibleColumns.includes(k));

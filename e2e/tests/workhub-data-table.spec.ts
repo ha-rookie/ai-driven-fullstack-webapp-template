@@ -57,3 +57,71 @@ test("#291 unsupported table query fails closed; Ren cannot read Aoi table",asyn
  expect(response).toBe(403);
  await expect(page.locator("#workhub-data-table")).toHaveCount(0);
 });
+
+
+test("#291 authenticated table request budget and operation timing",async({page},info)=>{
+ await page.goto("/");
+ const requests:{path:string;method:string;search:string}[]=[];
+ page.on("request",req=>{
+  const u=new URL(req.url());
+  if(u.origin==="http://127.0.0.1:4173"&&["/api/workhub/table/travel","/api/workhub/table-preferences","/api/workhub/saved-views"].includes(u.pathname))
+   requests.push({path:u.pathname,method:req.method(),search:u.search});
+ });
+ const readPath="/api/workhub/table/travel";
+ const tableReads=()=>requests.filter(r=>r.path===readPath&&r.method==="GET");
+ const metrics:Record<string,unknown>[]=[];
+ const started=Date.now();
+ await page.getByRole("button",{name:"デモユーザを選ぶ"}).click();
+ await page.getByRole("dialog",{name:"デモユーザを選ぶ"}).getByRole("button",{name:/Aoi Employee/u}).click();
+ const bootstrap=page.waitForResponse(r=>new URL(r.url()).pathname===readPath&&r.request().method()==="GET");
+ await page.getByRole("button",{name:"ログイン",exact:true}).click();
+ const panel=page.locator("#workhub-data-table");
+ const density=panel.getByRole("combobox",{name:"出張テーブル表示密度"});
+ const status=panel.getByRole("combobox",{name:"出張テーブル状態"});
+ const size=panel.getByRole("combobox",{name:"出張テーブルページ件数"});
+ const sort=panel.getByRole("combobox",{name:"出張テーブルソート"});
+ const ready=async()=>{
+  await expect(panel.getByText("一覧を読み込んでいます…",{exact:true})).toHaveCount(0);
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+ };
+ const first=await bootstrap;expect(first.status()).toBe(200);
+ await expect(density).toBeEnabled();await ready();
+ expect(tableReads()).toHaveLength(1);
+ for(const path of ["/api/workhub/table-preferences","/api/workhub/saved-views"]){
+  const count=requests.filter(r=>r.path===path&&r.method==="GET").length;
+  expect(count).toBeGreaterThanOrEqual(1);expect(count).toBeLessThanOrEqual(2); // dev StrictMode
+ }
+ metrics.push({action:"authenticated-bootstrap",elapsedMs:Date.now()-started,tableGets:tableReads().length});
+ const measure=async(action:string,operate:()=>Promise<unknown>,verify:(u:URL)=>boolean)=>{
+  const before=requests.length,t=Date.now();
+  const pending=page.waitForResponse(r=>new URL(r.url()).pathname===readPath&&r.request().method()==="GET"&&verify(new URL(r.url())));
+  await operate();
+  const result=await pending;expect(result.status()).toBe(200);
+  const body=await result.json() as {items:unknown[];pagination:{limit:number;nextCursor:string|null}};
+  expect(body.items.length).toBeLessThanOrEqual(body.pagination.limit);
+  await ready();
+  const delta=requests.slice(before);
+  expect(delta).toHaveLength(1);expect(delta[0].path).toBe(readPath);expect(delta[0].method).toBe("GET");
+  metrics.push({action,elapsedMs:Date.now()-t,tableGets:1,rows:body.items.length,limit:body.pagination.limit,bytes:(await result.body()).length});
+ };
+ await measure("filter",()=>status.selectOption("draft"),u=>u.searchParams.get("filter.status")==="draft"&&!u.searchParams.has("cursor"));
+ await measure("sort",()=>sort.selectOption("id"),u=>u.searchParams.get("sort")==="id"&&!u.searchParams.has("cursor"));
+ const nextSize=(await size.inputValue())==="10"?"20":"10";
+ await measure("page-size",()=>size.selectOption(nextSize),u=>u.searchParams.get("limit")===nextSize&&!u.searchParams.has("cursor"));
+ await measure("refresh",()=>panel.getByRole("button",{name:"一覧を再取得"}).click(),u=>!u.searchParams.has("cursor"));
+ const beforeVisual=requests.length;
+ await density.selectOption((await density.inputValue())==="compact"?"comfortable":"compact");
+ await expect(density).toBeEnabled();
+ // Two animation frames let the rendering effect commit without a network wait.
+ await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+ expect(requests.slice(beforeVisual)).toHaveLength(0);
+ metrics.push({action:"density-only",tableGets:0});
+ const next=panel.getByRole("button",{name:"次のページ"});
+ if(await next.isEnabled()){
+  await measure("next-page",()=>next.click(),u=>u.searchParams.has("cursor"));
+  await measure("refresh-from-page",()=>panel.getByRole("button",{name:"一覧を再取得"}).click(),u=>!u.searchParams.has("cursor"));
+ }else metrics.push({action:"next-page",status:"not-observed",reason:"local fixture has no next page"});
+ const evidence={project:info.project.name,mode:"local-dev-browser",thresholds:{tableGetsPerQueryAction:1,visualOnlyGets:0,elapsedMs:"observed-only"},metrics};
+ console.log("#291_AUTH_TABLE_PERF "+JSON.stringify(evidence));
+ await info.attach("authenticated-table-performance",{body:JSON.stringify(evidence,null,2),contentType:"application/json"});
+});
