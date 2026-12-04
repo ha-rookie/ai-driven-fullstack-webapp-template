@@ -64,12 +64,6 @@
       "name": "scheduler"
     },
     {
-      "ref": "pkg_11",
-      "path": "node_modules/tslib",
-      "version": "2.8.1",
-      "name": "tslib"
-    },
-    {
       "ref": "pkg_12",
       "path": "node_modules/write-excel-file",
       "version": "4.1.1",
