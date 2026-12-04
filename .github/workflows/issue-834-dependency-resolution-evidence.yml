@@ -1,0 +1,66 @@
+name: "#834 Dependency resolution evidence (not for merge)"
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/issue-834-dependency-resolution-evidence.yml
+permissions:
+  contents: read
+jobs:
+  resolve:
+    if: github.event.pull_request.head.ref == 'ci/834-dependency-resolution-evidence'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d0f970ca9305327ce0138c5c1a89a9f9d614ae07
+          persist-credentials: false
+      - name: Verify immutable input
+        run: test "$(git rev-parse HEAD)" = "d0f970ca9305327ce0138c5c1a89a9f9d614ae07"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Resolve candidate using npm without lifecycle scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/dep-evidence
+          node --version
+          npm --version
+          npm config set registry https://registry.npmjs.org/
+          cp package.json /tmp/dep-evidence/baseline-package.json
+          cp package-lock.json /tmp/dep-evidence/baseline-package-lock.json
+          npm audit --json > /tmp/dep-evidence/baseline-audit.json || test "$?" = 1
+          npm install --save-dev --save-exact --package-lock-only --ignore-scripts --no-audit --no-fund @cloudflare/vite-plugin@1.62.5 wrangler@4.147.0 vite@8.4.1 typescript-eslint@8.74.0
+          npm audit fix --package-lock-only --ignore-scripts --no-fund || test "$?" = 1
+          cp package.json package-lock.json /tmp/dep-evidence/
+          npm audit --json > /tmp/dep-evidence/full-audit.json || test "$?" = 1
+          npm audit --omit=dev --json > /tmp/dep-evidence/runtime-audit.json || test "$?" = 1
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          const dir='/tmp/dep-evidence/';
+          const get=name=>JSON.parse(fs.readFileSync(dir+name,'utf8'));
+          const old=get('baseline-package.json'), next=get('package.json');
+          const a=get('baseline-package-lock.json'), b=get('package-lock.json');
+          const entries=x=>Object.entries(x.packages).filter(([k,v])=>k && !v.dev && !v.optional).map(([k,v])=>[k,v.version,v.integrity]).sort((x,y)=>x[0].localeCompare(y[0]));
+          const unchanged=JSON.stringify(entries(a))===JSON.stringify(entries(b));
+          const evidence={runtimeInventoryUnchanged:unchanged,full:get('full-audit.json').metadata?.vulnerabilities??null,production:get('runtime-audit.json').metadata?.vulnerabilities??null};
+          fs.writeFileSync(dir+'result.json',JSON.stringify(evidence,null,2)+'\n');
+          console.log(JSON.stringify(evidence));
+          assert.deepEqual({...next,devDependencies:old.devDependencies},old);
+          assert.deepEqual(b.packages[''].dependencies,next.dependencies);
+          assert.deepEqual(b.packages[''].devDependencies,next.devDependencies);
+          assert.ok(unchanged,'runtime inventory changed; separate contract needed');
+          assert.equal(evidence.production?.total,0);
+          assert.equal(evidence.full?.total,0);
+          NODE
+      - name: Collect actual resolver evidence even if audit remains red
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue-834-resolver-evidence
+          path: /tmp/dep-evidence/
+          if-no-files-found: error
+          retention-days: 7
