@@ -1,0 +1,114 @@
+name: "#834 Dependency resolution evidence (not for merge)"
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/issue-834-dependency-resolution-evidence.yml
+permissions:
+  contents: read
+jobs:
+  resolve:
+    if: github.event.pull_request.head.ref == 'ci/834-dependency-resolution-evidence'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a4b75cc2352569feced2612b1fbc7afbddcf0bd3
+          persist-credentials: false
+      - name: Verify immutable input
+        run: test "$(git rev-parse HEAD)" = "a4b75cc2352569feced2612b1fbc7afbddcf0bd3"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Resolve candidate using npm without lifecycle scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/dep-evidence
+          node --version
+          npm --version
+          npm config set registry https://registry.npmjs.org/
+          cp package.json /tmp/dep-evidence/baseline-package.json
+          cp package-lock.json /tmp/dep-evidence/baseline-package-lock.json
+          npm audit --json > /tmp/dep-evidence/baseline-audit.json || test "$?" = 1
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+          npm ls --all --omit=dev --json > /tmp/dep-evidence/baseline-runtime-tree.json
+          rm -rf node_modules
+          git grep -n -E 'pkg_11|security-runtime-dependency-inventory\.json' -- config scripts src tests > /tmp/dep-evidence/inventory-references.txt || test "$?" = 1
+          cat /tmp/dep-evidence/inventory-references.txt
+
+          npm view @cloudflare/vite-plugin@1 version --json > /tmp/dep-evidence/plugin-versions.json
+          npm view wrangler@4 version --json > /tmp/dep-evidence/wrangler-versions.json
+          npm view miniflare version --json > /tmp/dep-evidence/miniflare-latest.json
+          npm view sharp version --json > /tmp/dep-evidence/sharp-latest.json
+          npm view undici@7 version --json > /tmp/dep-evidence/undici-versions.json
+          npm view ws@8 version --json > /tmp/dep-evidence/ws-versions.json
+          # Scoped candidate only; never automatically adopt.
+          node --input-type=module -e "import fs from 'node:fs';const p=JSON.parse(fs.readFileSync('package.json'));if(p.overrides)throw Error('existing overrides');p.overrides={'@cloudflare/vite-plugin':{ws:'8.23.1'},miniflare:{ws:'8.23.1'}};fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\\n')"
+          npm install --save-dev --save-exact --package-lock-only --ignore-scripts --no-audit --no-fund @cloudflare/vite-plugin@1.72.0 wrangler@4.171.0 vite@8.4.1 typescript-eslint@8.74.0 @cloudflare/workers-types@5.20261202.1
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm audit fix --package-lock-only --ignore-scripts --no-fund || test "$?" = 1
+          # Reproduce the actual required supply-chain checks, not just audit.
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm ls --all --json > /tmp/dep-evidence/full-installed-tree.json
+          npm sbom --sbom-format=cyclonedx > /tmp/dep-evidence/cyclonedx.json
+          rm -rf node_modules
+          cp package.json package-lock.json /tmp/dep-evidence/
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+          npm ls --all --omit=dev --json > /tmp/dep-evidence/candidate-runtime-tree.json
+
+          npm audit --json > /tmp/dep-evidence/full-audit.json || test "$?" = 1
+          npm audit --omit=dev --json > /tmp/dep-evidence/runtime-audit.json || test "$?" = 1
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          const dir='/tmp/dep-evidence/';
+          const get=name=>JSON.parse(fs.readFileSync(dir+name,'utf8'));
+          const old=get('baseline-package.json'), next=get('package.json');
+          const a=get('baseline-package-lock.json'), b=get('package-lock.json');
+          const entries=x=>Object.entries(x.packages).filter(([k,v])=>k && !v.dev && !v.optional).map(([k,v])=>[k,v.version,v.integrity]).sort((x,y)=>x[0].localeCompare(y[0]));
+          const unchanged=JSON.stringify(entries(a))===JSON.stringify(entries(b));
+          const evidence={runtimeInventoryUnchanged:unchanged,full:get('full-audit.json').metadata?.vulnerabilities??null,production:get('runtime-audit.json').metadata?.vulnerabilities??null};
+          fs.writeFileSync(dir+'result.json',JSON.stringify(evidence,null,2)+'\n');
+          console.log(JSON.stringify(evidence));
+          const {overrides,...rest}=next;
+          assert.deepEqual({...rest,devDependencies:old.devDependencies},old);
+          assert.deepEqual(overrides,{'@cloudflare/vite-plugin':{ws:'8.23.1'},miniflare:{ws:'8.23.1'}});
+          assert.ok(Object.entries(b.packages).filter(([k])=>['/ws','/miniflare','/wrangler','/@cloudflare/vite-plugin'].some(s=>k.endsWith(s))).every(([,v])=>v.dev===true),'override affected runtime dependency');
+          assert.deepEqual(b.packages[''].dependencies,next.dependencies);
+          assert.deepEqual(b.packages[''].devDependencies,next.devDependencies);
+          const graph=x=>Object.entries(x.dependencies||{}).sort(([a],[b])=>a.localeCompare(b)).map(([name,v])=>[name,v.version,graph(v)]);
+          const treeUnchanged=JSON.stringify(graph(get('baseline-runtime-tree.json')))===JSON.stringify(graph(get('candidate-runtime-tree.json')));
+          console.log('Actual installed production dependency graph unchanged: '+treeUnchanged);
+          const beforeTree=get('baseline-runtime-tree.json'), afterTree=get('candidate-runtime-tree.json');
+          const expectedTree=structuredClone(beforeTree);
+          assert.equal(expectedTree.dependencies?.tslib?.version,'2.8.1');
+          assert.equal(Object.keys(expectedTree.dependencies.tslib.dependencies||{}).length,0);
+          delete expectedTree.dependencies.tslib;
+          assert.deepEqual(graph(expectedTree),graph(afterTree),'unexpected runtime dependency graph difference');
+          console.log('Installed graph differs only by redundant root tslib 2.8.1');
+
+          const aa=new Map(entries(a).map(([k,...v])=>[k,JSON.stringify(v)]));
+          const bb=new Map(entries(b).map(([k,...v])=>[k,JSON.stringify(v)]));
+          const delta=[...new Set([...aa.keys(),...bb.keys()])].filter(k=>aa.get(k)!==bb.get(k));
+          console.log('Runtime inventory delta: '+JSON.stringify(delta));
+          assert.ok(unchanged||(delta.length===1&&delta[0]==='node_modules/tslib'&&a.packages[delta[0]].version==='2.8.1'&&b.packages[delta[0]].dev===true&&b.packages[delta[0]].optional===true),'unexpected inventory delta');
+          // Transport public repository candidate bytes, not credentials or environment data.
+          for(const name of ['package.json','package-lock.json']){
+            const bytes=fs.readFileSync(dir+name);
+            const base64=bytes.toString('base64');
+            for(let i=0;i<base64.length;i+=3000)console.log('CANDIDATE_CHUNK '+name+' '+(i/3000)+' '+base64.slice(i,i+3000));
+            console.log('CANDIDATE_LENGTH '+name+' '+bytes.length);
+          }
+          assert.equal(evidence.production?.total,0);
+          assert.equal(evidence.full?.total,0);
+          NODE
+      - name: Collect actual resolver evidence even if audit remains red
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue-834-resolver-evidence
+          path: /tmp/dep-evidence/
+          if-no-files-found: error
+          retention-days: 7
