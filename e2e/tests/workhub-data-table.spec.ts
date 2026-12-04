@@ -70,6 +70,7 @@ test("#291 authenticated table request budget and operation timing",async({page}
  const readPath="/api/workhub/table/travel";
  const tableReads=()=>requests.filter(r=>r.path===readPath&&r.method==="GET");
  const metrics:Record<string,unknown>[]=[];
+ const requirePopulatedFixture=process.env.WORKHUB_TABLE_PERF_FIXTURE==="1";
  const started=Date.now();
  await page.getByRole("button",{name:"デモユーザを選ぶ"}).click();
  await page.getByRole("dialog",{name:"デモユーザを選ぶ"}).getByRole("button",{name:/Aoi Employee/u}).click();
@@ -97,18 +98,21 @@ test("#291 authenticated table request budget and operation timing",async({page}
   const pending=page.waitForResponse(r=>new URL(r.url()).pathname===readPath&&r.request().method()==="GET"&&verify(new URL(r.url())));
   await operate();
   const result=await pending;expect(result.status()).toBe(200);
-  const body=await result.json() as {items:unknown[];pagination:{limit:number;nextCursor:string|null}};
+  const body=await result.json() as {items:{id:string}[];pagination:{limit:number;nextCursor:string|null}};
+  expect(new Set(body.items.map(row=>row.id)).size).toBe(body.items.length);
   expect(body.items.length).toBeLessThanOrEqual(body.pagination.limit);
   await ready();
   const delta=requests.slice(before);
   expect(delta).toHaveLength(1);expect(delta[0].path).toBe(readPath);expect(delta[0].method).toBe("GET");
   metrics.push({action,elapsedMs:Date.now()-t,tableGets:1,rows:body.items.length,limit:body.pagination.limit,bytes:(await result.body()).length});
+  return body;
  };
- await measure("filter",()=>status.selectOption("draft"),u=>u.searchParams.get("filter.status")==="draft"&&!u.searchParams.has("cursor"));
+ const filtered=await measure("filter",()=>status.selectOption("draft"),u=>u.searchParams.get("filter.status")==="draft"&&!u.searchParams.has("cursor"));
+ if(requirePopulatedFixture){expect(filtered.items).toHaveLength(filtered.pagination.limit);expect(filtered.pagination.nextCursor).toBeTruthy();}
  await measure("sort",()=>sort.selectOption("id"),u=>u.searchParams.get("sort")==="id"&&!u.searchParams.has("cursor"));
  const nextSize=(await size.inputValue())==="10"?"20":"10";
  await measure("page-size",()=>size.selectOption(nextSize),u=>u.searchParams.get("limit")===nextSize&&!u.searchParams.has("cursor"));
- await measure("refresh",()=>panel.getByRole("button",{name:"一覧を再取得"}).click(),u=>!u.searchParams.has("cursor"));
+ const firstPage=await measure("refresh",()=>panel.getByRole("button",{name:"一覧を再取得"}).click(),u=>!u.searchParams.has("cursor"));
  const beforeVisual=requests.length;
  await density.selectOption((await density.inputValue())==="compact"?"comfortable":"compact");
  await expect(density).toBeEnabled();
@@ -117,11 +121,16 @@ test("#291 authenticated table request budget and operation timing",async({page}
  expect(requests.slice(beforeVisual)).toHaveLength(0);
  metrics.push({action:"density-only",tableGets:0});
  const next=panel.getByRole("button",{name:"次のページ"});
+ if(requirePopulatedFixture)await expect(next).toBeEnabled();
  if(await next.isEnabled()){
-  await measure("next-page",()=>next.click(),u=>u.searchParams.has("cursor"));
-  await measure("refresh-from-page",()=>panel.getByRole("button",{name:"一覧を再取得"}).click(),u=>!u.searchParams.has("cursor"));
+  const secondPage=await measure("next-page",()=>next.click(),u=>u.searchParams.has("cursor"));
+  expect(secondPage.items.length).toBeGreaterThan(0);
+  const ids=new Set(firstPage.items.map(row=>row.id));
+  expect(secondPage.items.every(row=>!ids.has(row.id))).toBe(true);
+  const restored=await measure("refresh-from-page",()=>panel.getByRole("button",{name:"一覧を再取得"}).click(),u=>!u.searchParams.has("cursor"));
+  expect(restored.items.map(row=>row.id)).toEqual(firstPage.items.map(row=>row.id));
  }else metrics.push({action:"next-page",status:"not-observed",reason:"local fixture has no next page"});
- const evidence={project:info.project.name,mode:"local-dev-browser",thresholds:{tableGetsPerQueryAction:1,visualOnlyGets:0,elapsedMs:"observed-only"},metrics};
+ const evidence={project:info.project.name,mode:"local-dev-browser",fixture:requirePopulatedFixture?"populated-local-d1":"ordinary-local",thresholds:{tableGetsPerQueryAction:1,visualOnlyGets:0,elapsedMs:"observed-only"},metrics};
  console.log("#291_AUTH_TABLE_PERF "+JSON.stringify(evidence));
  await info.attach("authenticated-table-performance",{body:JSON.stringify(evidence,null,2),contentType:"application/json"});
 });
