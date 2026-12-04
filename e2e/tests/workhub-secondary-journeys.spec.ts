@@ -23,9 +23,22 @@ test("moving simulation persists partial step completion across reload", async (
   await section.getByRole("button", { name: "引っ越し手続きをデモ開始" }).click();
   const response = await started;
   expect(response.status()).toBe(201);
-  const created = await response.json() as { item: { id: string } };
-  expect(created.item.id).toMatch(/^[A-Za-z0-9_-]+$/u);
-  const moving = section.locator(`[data-journey-id="${created.item.id}"]`);
+  // The application deliberately does not consume the mutation response body.
+  // Use the committed owner-scoped read model to resolve this exact request key.
+  const { key } = response.request().postDataJSON() as { key: string };
+  expect(key).toMatch(/^[A-Za-z0-9_-]+$/u);
+  let journeyId = "";
+  await expect.poll(async () => {
+    journeyId = await page.evaluate(async requestKey => {
+      const read = await fetch("/api/workhub/secondary-journeys", { credentials: "same-origin" });
+      if (!read.ok) return "";
+      const data = await read.json() as { items: Array<{ id: string; submissionKey: string }> };
+      return data.items.find(item => item.submissionKey.endsWith(requestKey))?.id ?? "";
+    }, key);
+    return journeyId;
+  }).not.toBe("");
+  expect(journeyId).toMatch(/^[A-Za-z0-9_-]+$/u);
+  const moving = section.locator(`[data-journey-id="${journeyId}"]`);
   await expect(moving).toContainText("0/3ステップ");
   await moving.getByRole("button", { name: "住所変更の確認（デモ）をデモ完了する" }).click();
   await expect(moving).toContainText("1/3ステップ");
