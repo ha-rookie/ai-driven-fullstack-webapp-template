@@ -24,14 +24,27 @@ jobs:
       - name: Checkout reviewed #822 HEAD, not this workflow PR
         uses: actions/checkout@v4
         with:
-          ref: f684081a1c1a8acc7af7d5c588e9fb625be213ef
+          ref: 723903583deb46bf0bcc810a7ba9440d9c6475da
           persist-credentials: false
 
       - name: Assert exact reviewed commit
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "f684081a1c1a8acc7af7d5c588e9fb625be213ef"
+          test "$(git rev-parse HEAD)" = "723903583deb46bf0bcc810a7ba9440d9c6475da"
+
+      - name: Apply exact existing mobile CSS mitigation (local only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin 5fe52230ddf4efde4d3239dd757fcae10efd8cff
+          test "$(git rev-parse FETCH_HEAD)" = "5fe52230ddf4efde4d3239dd757fcae10efd8cff"
+          test "$(git rev-parse HEAD:src/reference/admin/admin-portal.css)" = "731e8c24143407b62cb07453401100cb90a84f4b"
+          test "$(git rev-parse FETCH_HEAD:src/reference/admin/admin-portal.css)" = "635de99be9200c75c1ec5f0dca548b998ee7d057"
+          git show FETCH_HEAD:src/reference/admin/admin-portal.css > src/reference/admin/admin-portal.css
+          test "$(git hash-object src/reference/admin/admin-portal.css)" = "635de99be9200c75c1ec5f0dca548b998ee7d057"
+          test "$(git diff --name-only)" = "src/reference/admin/admin-portal.css"
+          test "$(git rev-parse HEAD)" = "723903583deb46bf0bcc810a7ba9440d9c6475da"
 
       - name: Set up Node 22
         uses: actions/setup-node@v4
@@ -68,14 +81,27 @@ jobs:
       - name: Checkout reviewed #822 HEAD, not this workflow PR
         uses: actions/checkout@v4
         with:
-          ref: f684081a1c1a8acc7af7d5c588e9fb625be213ef
+          ref: 723903583deb46bf0bcc810a7ba9440d9c6475da
           persist-credentials: false
 
       - name: Assert exact reviewed commit
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "f684081a1c1a8acc7af7d5c588e9fb625be213ef"
+          test "$(git rev-parse HEAD)" = "723903583deb46bf0bcc810a7ba9440d9c6475da"
+
+      - name: Apply exact existing mobile CSS mitigation (local only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin 5fe52230ddf4efde4d3239dd757fcae10efd8cff
+          test "$(git rev-parse FETCH_HEAD)" = "5fe52230ddf4efde4d3239dd757fcae10efd8cff"
+          test "$(git rev-parse HEAD:src/reference/admin/admin-portal.css)" = "731e8c24143407b62cb07453401100cb90a84f4b"
+          test "$(git rev-parse FETCH_HEAD:src/reference/admin/admin-portal.css)" = "635de99be9200c75c1ec5f0dca548b998ee7d057"
+          git show FETCH_HEAD:src/reference/admin/admin-portal.css > src/reference/admin/admin-portal.css
+          test "$(git hash-object src/reference/admin/admin-portal.css)" = "635de99be9200c75c1ec5f0dca548b998ee7d057"
+          test "$(git diff --name-only)" = "src/reference/admin/admin-portal.css"
+          test "$(git rev-parse HEAD)" = "723903583deb46bf0bcc810a7ba9440d9c6475da"
 
       - name: Set up Node 22
         uses: actions/setup-node@v4
