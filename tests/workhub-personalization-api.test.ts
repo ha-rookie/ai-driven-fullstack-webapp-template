@@ -22,12 +22,13 @@ const fixture=async()=>{
  for(const e of ["local","test"])sqlite.prepare("INSERT INTO operation_modes VALUES(?,?,?,?,?,?)").run(e,"normal",1,stamp,"fixture","fixture");
  type Bound={execute:()=>{success:boolean;results:unknown[];meta:{changes:number}}};
  let batches=0,viewReads=0;
+ let afterBatch: (()=>void)|undefined;
  const DB={prepare(sql:string){
   if(sql.includes("FROM workhub_saved_views"))viewReads++;
   const stmt=sqlite.prepare(sql);return {bind(...args:SQLInputValue[]){
    const execute=()=>/^SELECT\b/i.test(sql)?{success:true,results:stmt.all(...args),meta:{changes:0}}:{success:true,results:[],meta:{changes:Number(stmt.run(...args).changes)}};
    return {execute,first:async()=>stmt.get(...args)??null,all:async()=>execute(),run:async()=>execute()};
-  }};},async batch(stmts:Bound[]){batches++;sqlite.exec("BEGIN");try{const r=stmts.map(s=>s.execute());sqlite.exec("COMMIT");return r;}catch(e){sqlite.exec("ROLLBACK");throw e;}}} as unknown as D1Database;
+  }};},async batch(stmts:Bound[]){batches++;sqlite.exec("BEGIN");try{const r=stmts.map(s=>s.execute());sqlite.exec("COMMIT");const hook=afterBatch;afterBatch=undefined;hook?.();return r;}catch(e){sqlite.exec("ROLLBACK");throw e;}}} as unknown as D1Database;
  const tokens=new Map<string,string>();for(const id of [aoi,ren,admin])tokens.set(id,(await issueApplicationSession(DB,id)).token);
  const call=async(user:string|null=aoi,body?:unknown,opts:{environment?:string;csrf?:boolean;method?:string;query?:string;token?:string}={})=>{
    const headers:Record<string,string>={};const token=opts.token??(user?tokens.get(user):undefined);
@@ -37,7 +38,7 @@ const fixture=async()=>{
    assert.ok(response);assert.equal(response.headers.get("cache-control"),"no-store");return response;
  };
  const role=(id:string,r:string)=>sqlite.prepare("UPDATE scope_memberships SET role=? WHERE user_id=?").run(r,id);
- return {sqlite,DB,call,role,tokens,counts:()=>({batches,viewReads})};
+ return {sqlite,DB,call,role,tokens,counts:()=>({batches,viewReads}),afterNextBatch:(hook:()=>void)=>{afterBatch=hook;}};
 };
 const favorite=(target:ReturnType<typeof t>)=>({action:"favorite_add",target});
 const pin=(target:ReturnType<typeof t>,expectedVersion:number)=>({action:"pin",placement:"home",target,expectedVersion});
@@ -119,5 +120,25 @@ test("#292 API strict commands, sensitive Recent and dependency errors never lea
   assert.doesNotMatch(await (await f.call()).text(),/admin-portal/);
   f.sqlite.exec("DROP TABLE personalization_favorites");
   const response=await f.call();assert.equal(response.status,503);assert.doesNotMatch(await response.text(),/no such table|personalization_favorites|items/);
+ }finally{f.sqlite.close();}
+});
+
+test("#292 API snapshot remains coherent when a concurrent placement update commits after the read batch",async()=>{
+ const f=await fixture();try{
+  assert.equal((await f.call(aoi,pin(t("travel-request"),0))).status,200);
+  f.afterNextBatch(()=>{
+    const row=f.sqlite.prepare("SELECT items_json FROM personalization_pinned_placements WHERE user_id=? AND environment=? AND placement=?").get(aoi,"local","home");
+    assert.ok(row);
+    const items=JSON.parse(String(row.items_json));
+    items.push({target:t("announcements"),createdAt:Date.now(),displayOrder:1,version:1});
+    f.sqlite.prepare("UPDATE personalization_pinned_placements SET items_json=?,version=2 WHERE user_id=? AND environment=? AND placement=? AND version=1").run(JSON.stringify(items),aoi,"local","home");
+  });
+  const old=await (await f.call()).json() as {items:{target:{key:string}}[];placementVersions:{home:number}};
+  assert.deepEqual(old.items.map(i=>i.target.key),["travel-request"]);
+  assert.equal(old.placementVersions.home,1);
+  assert.equal((await f.call(aoi,reorder([t("travel-request")],old.placementVersions.home))).status,409);
+  const latest=await (await f.call()).json() as typeof old;
+  assert.deepEqual(latest.items.map(i=>i.target.key),["travel-request","announcements"]);
+  assert.equal(latest.placementVersions.home,2);
  }finally{f.sqlite.close();}
 });

@@ -47,7 +47,9 @@ export const createWorkhubPersonalizationResolver=(db:D1Database):Personalizatio
   }
   return targets.map(target=>{
     const label=labels.get(identity(target));
-    return label===undefined?{target,status:"denied" as const}:{target,status:"authorized" as const,label};
+    if(label===undefined)return {target,status:"denied" as const};
+    if(!label.trim()||label.length>160||Array.from(label).some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127))return {target,status:"unavailable" as const};
+    return {target,status:"authorized" as const,label};
   });
 };
 
