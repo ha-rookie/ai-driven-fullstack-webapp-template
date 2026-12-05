@@ -78,6 +78,9 @@ export async function admitWithOfflineRecheck(q,policy,observe,claim,clock){
     const before=clock();
     const verified=validateDeployEvidence(request,trustedPolicy,first,before);
     if(!verified.admitted)return verified;
+    // Snapshot primitive timestamps before any asynchronous provider/store can reuse the object.
+    const sections=["event","approval","release","protection"];
+    const firstTimes=sections.map(k=>first[k].observedAt);
     if(await claim({repositoryId:request.repositoryId,requestId:request.requestId,approvalId:verified.approvalId})!==true)return deny("replay");
     // A failure after consumption is deliberately terminal: do not reuse the claim.
     const second=await observe(request);
@@ -87,8 +90,7 @@ export async function admitWithOfflineRecheck(q,policy,observe,claim,clock){
     if(!rechecked.admitted)return deny("post-claim-"+rechecked.reason);
     if(rechecked.actorId!==verified.actorId||rechecked.approverId!==verified.approverId||
        rechecked.approvalId!==verified.approvalId)return deny("post-claim-identity");
-    if(Object.keys(first).some(k=>["event","approval","release","protection"].includes(k)&&
-      second[k]?.observedAt<first[k]?.observedAt))return deny("post-claim-stale");
+    if(sections.some((k,i)=>second[k].observedAt<firstTimes[i]))return deny("post-claim-stale");
     return {admitted:true,reason:"offline-rechecked-only"};
   }catch{return deny("evidence-or-store-error");}
 }
@@ -408,6 +410,22 @@ async function recheckSelfTest(){
   const denied=await run({firstPatch:{approval:{revoked:true}}});check(denied.out.admitted,false);check(denied.claims,0);
   const duplicate=await run({claimResult:false});check(duplicate.out.admitted,false);check(duplicate.reads,1);
   const lost=await run({throwSecond:true});check(lost.out.admitted,false);check(lost.claims,1);
+  // Provider may return one shared mutable record; the first sample is still immutable evidence.
+  for(const section of ["event","approval","release","protection"]){
+    const shared=Object.fromEntries(Object.entries(base).map(([k,v])=>[k,{...v}]));
+    let reads=0,claims=0;
+    const outcome=await admitWithOfflineRecheck(q,policy,async()=>{
+      if(++reads===2)shared[section].observedAt=now-1;
+      return shared;
+    },async()=>{claims++;return true;},()=>now);
+    check(outcome.admitted,false);check(outcome.reason,"post-claim-stale");check(claims,1);
+  }
+  // The same strict comparison is applied even if a provider has a prototype-backed record.
+  const inherited=Object.create(base);
+  const next={...base,protection:{...base.protection,observedAt:now-1}};
+  let n=0;
+  const outcome=await admitWithOfflineRecheck(q,policy,async()=>++n===1?inherited:next,async()=>true,()=>now);
+  check(outcome.admitted,false);check(outcome.reason,"post-claim-stale");
   return count;
 }
 
