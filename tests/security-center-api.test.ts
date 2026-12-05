@@ -238,7 +238,7 @@ test("#420 authenticated scoped administrator is the only actor permitted to que
     reads++;
     return { schemaVersion: 1 as const, source: "OSV" as const,
       scope: "runtime-lock-only" as const, state: "verified" as const,
-      checkedAt: new Date().toISOString(), checkedPackages: 11,
+      checkedAt: new Date().toISOString(), checkedPackages: 16,
       advisoryCount: 0, advisories: [] };
   };
   const anonymous = await handleSecurityCenterApi(new Request(url),
@@ -358,7 +358,7 @@ test("#420 OSV real advisory projects a bounded dependency Finding, preserving u
   const now = "2026-10-17T00:00:00.000Z";
   const advisory = { packageRef: "pkg_01", advisoryId: "GHSA-aaaa-bbbb-cccc" };
   const result = projectRuntimeOsvFindings({ schemaVersion: 1, scope: "runtime-lock-only",
-    source: "OSV", state: "verified", checkedAt: now, checkedPackages: 11,
+    source: "OSV", state: "verified", checkedAt: now, checkedPackages: 16,
     advisoryCount: 1, advisories: [advisory] }, now);
   assert.equal(result.posture, "not-assessed");
   assert.equal(result.findings.state, "verified");
@@ -371,7 +371,7 @@ test("#420 OSV real advisory projects a bounded dependency Finding, preserving u
 test("#420 two real OSV advisories on one package have distinct Finding identities", () => {
   const now = "2026-10-17T00:00:00.000Z";
   const projected = projectRuntimeOsvFindings({ schemaVersion: 1, scope: "runtime-lock-only",
-    source: "OSV", state: "verified", checkedAt: now, checkedPackages: 11,
+    source: "OSV", state: "verified", checkedAt: now, checkedPackages: 16,
     advisoryCount: 2, advisories: [
       { packageRef: "pkg_01", advisoryId: "GHSA-aaaa-bbbb-cccc" },
       { packageRef: "pkg_01", advisoryId: "CVE-2026-12345" },
@@ -386,7 +386,7 @@ test("#420 cached OSV result preserves actual check time without inventing fresh
   const time = "2026-10-17T00:04:59.000Z";
   const checkedAt = "2026-10-17T00:00:00.000Z";
   const result = { schemaVersion: 1 as const, scope: "runtime-lock-only" as const,
-    source: "OSV" as const, state: "verified" as const, checkedAt, checkedPackages: 11,
+    source: "OSV" as const, state: "verified" as const, checkedAt, checkedPackages: 16,
     advisoryCount: 1, advisories: [{ packageRef: "pkg_01", advisoryId: "CVE-2026-12345" }] };
   const valid = projectRuntimeOsvFindings(result, time);
   assert.equal(valid.findings.state, "verified");
@@ -404,7 +404,7 @@ test("#420 OSV unknown stays disconnected and source-scoped verified zero stays 
     advisoryCount: null, advisories: null }, now);
   assert.equal(unavailable.findings.state, "not-connected");
   const zero = projectRuntimeOsvFindings({ schemaVersion: 1, scope: "runtime-lock-only",
-    source: "OSV", state: "verified", checkedAt: now, checkedPackages: 11,
+    source: "OSV", state: "verified", checkedAt: now, checkedPackages: 16,
     advisoryCount: 0, advisories: [] }, now);
   assert.equal(zero.findings.verifiedCount, 0);
   assert.equal(zero.posture, "not-assessed");
@@ -417,7 +417,7 @@ test("#420 real OSV Finding mode denies unauthorized users and rejects query inj
     reads++;
     return { schemaVersion: 1 as const, scope: "runtime-lock-only" as const,
       source: "OSV" as const, state: "verified" as const,
-      checkedAt: at, checkedPackages: 11, advisoryCount: 1,
+      checkedAt: at, checkedPackages: 16, advisoryCount: 1,
       advisories: [{ packageRef: "pkg_01", advisoryId: "GHSA-aaaa-bbbb-cccc" }] };
   };
   const sourceReader: SecurityCenterSourceReader = async (_environment, at) => {
@@ -484,7 +484,15 @@ test("#834 retired runtime package reference never produces an OSV Finding", () 
   const now = "2026-10-17T00:00:00.000Z";
   const observation = { schemaVersion: 1 as const, scope: "runtime-lock-only" as const,
     source: "OSV" as const, state: "verified" as const, checkedAt: now,
-    checkedPackages: 11, advisoryCount: 1, advisories: [{ packageRef: "pkg_11", advisoryId: "GHSA-aaaa-bbbb-cccc" }] };
+    checkedPackages: 16, advisoryCount: 1, advisories: [{ packageRef: "pkg_11", advisoryId: "GHSA-aaaa-bbbb-cccc" }] };
   assert.equal(projectRuntimeOsvFindings(observation, now).findings.state, "not-connected");
-  assert.equal(projectRuntimeOsvFindings({...observation, checkedPackages: 12, advisories: [{ packageRef: "pkg_01", advisoryId: "GHSA-aaaa-bbbb-cccc" }]}, now).findings.state, "not-connected");
+  assert.equal(projectRuntimeOsvFindings({...observation, checkedPackages: 17, advisories: [{ packageRef: "pkg_01", advisoryId: "GHSA-aaaa-bbbb-cccc" }]}, now).findings.state, "not-connected");
+});
+
+
+test("#291 newly reviewed runtime package reference may be projected only with the current count", () => {
+  const now = "2026-10-17T00:00:00.000Z";
+  const result = projectRuntimeOsvFindings({ schemaVersion: 1, scope: "runtime-lock-only", source: "OSV", state: "verified", checkedAt: now, checkedPackages: 16, advisoryCount: 1, advisories: [{ packageRef: "pkg_17", advisoryId: "GHSA-aaaa-bbbb-cccc" }] }, now);
+  assert.equal(result.findings.state, "verified");
+  assert.equal(result.findings.items?.[0].resourceRef, "pkg_17");
 });
