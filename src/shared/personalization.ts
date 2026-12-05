@@ -190,7 +190,8 @@ export function planPinnedReorder(scope: PersonalizationScope, policy: Personali
   if (new Set(ids).size !== ids.length || ids.some(id => !old.has(id))) throw invalid();
   const nextVersion = integer(version + 1, 1);
   const next = ids.map((id, i) => {
-    const item = old.get(id)!;
+    const item = old.get(id);
+    if (!item) throw invalid();
     return Object.freeze({ ...item, displayOrder: i, version: item.displayOrder === i ? item.version : integer(item.version + 1, 1) });
   });
   return Object.freeze({ ...s, placement, version: nextVersion, items: Object.freeze(next) });
@@ -218,7 +219,7 @@ export async function resolvePersonalization(
       const id = targetIdentity(validatePersonalizationTarget(r.target, p));
       if (!distinct.has(id) || observed.has(id) || status === "unavailable") return unavailable();
       if (status === "authorized") {
-        if (typeof r.label !== "string" || !r.label.trim() || r.label.length > 160 || /[\u0000-\u001f\u007f]/u.test(r.label)) return unavailable();
+        if (typeof r.label !== "string" || !r.label.trim() || r.label.length > 160 || Array.from(r.label).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) return unavailable();
         observed.set(id, r.label);
       } else observed.set(id, null);
     }

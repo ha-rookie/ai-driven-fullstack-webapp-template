@@ -20,7 +20,7 @@ const failed = { status: "unavailable", items: [] };
 test("#292 policy and reference strict shape, bounded identifiers, explicit allowlists", () => {
   assert.deepEqual(validatePersonalizationTarget(target("view-123", "saved_view"), policy), target("view-123", "saved_view"));
   for (const value of [null, { ...policy, maxFavorites: 0 }, { ...policy, recentMaxAgeDays: 366 }, { ...policy, recentTypes: ["unknown"] }, { ...policy, targetTypes: ["app", "app"] }, { ...policy, maxPinnedPerPlacement: 100, maxFavorites: 100 }, { ...policy, extra: true }]) assert.throws(() => validatePersonalizationPolicy(value));
-  for (const value of [target("https://example.com"), target("raw search"), target("x", "unknown"), target("x".repeat(129)), { ...target("x"), label: "private" }, Object.create(target("x"))]) assert.throws(() => validatePersonalizationTarget(value, policy));
+  for (const value of [target("https://example.com"), target("raw search"), target("x\n"), target("x", "unknown"), target("x".repeat(129)), { ...target("x"), label: "private" }, Object.create(target("x"))]) assert.throws(() => validatePersonalizationTarget(value, policy));
   assert.equal(canRecordRecent(target("x", "sensitive"), policy), false);
   assert.equal(canRecordRecent(target("x", "document"), policy), true);
 });
