@@ -17,8 +17,28 @@ test("moving simulation persists partial step completion across reload", async (
   await login(page, "aoi");
   const section = page.locator("#workhub-secondary-journeys");
   await expect(section.getByRole("heading", { name: "手続きの進捗デモ" })).toBeVisible();
+  const started = page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/workhub/secondary-journeys" &&
+    response.request().method() === "POST" && response.request().postDataJSON()?.intent === "moving");
   await section.getByRole("button", { name: "引っ越し手続きをデモ開始" }).click();
-  const moving = section.locator(".workhub-secondary-item").filter({ hasText: "引っ越した" }).last();
+  const response = await started;
+  expect(response.status()).toBe(201);
+  // The application deliberately does not consume the mutation response body.
+  // Use the committed owner-scoped read model to resolve this exact request key.
+  const { key } = response.request().postDataJSON() as { key: string };
+  expect(key).toMatch(/^[A-Za-z0-9_-]+$/u);
+  let journeyId = "";
+  await expect.poll(async () => {
+    journeyId = await page.evaluate(async requestKey => {
+      const read = await fetch("/api/workhub/secondary-journeys", { credentials: "same-origin" });
+      if (!read.ok) return "";
+      const data = await read.json() as { items: Array<{ id: string; submissionKey: string }> };
+      return data.items.find(item => item.submissionKey.endsWith(requestKey))?.id ?? "";
+    }, key);
+    return journeyId;
+  }).not.toBe("");
+  expect(journeyId).toMatch(/^[A-Za-z0-9_-]+$/u);
+  const moving = section.locator(`[data-journey-id="${journeyId}"]`);
   await expect(moving).toContainText("0/3ステップ");
   await moving.getByRole("button", { name: "住所変更の確認（デモ）をデモ完了する" }).click();
   await expect(moving).toContainText("1/3ステップ");
@@ -29,8 +49,7 @@ test("moving simulation persists partial step completion across reload", async (
   expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth + 1);
   await expect(moving).toContainText("住所変更の確認（デモ）");
   await page.reload();
-  await expect(section.locator(".workhub-secondary-item").filter({ hasText: "引っ越した" }).first())
-    .toContainText("1/3ステップ");
+  await expect(moving).toContainText("1/3ステップ");
 });
 
 test("PC exchange mock transfers assigned work to Corporate and back without admin access", async ({ page }) => {
@@ -94,6 +113,7 @@ test("lost secondary start response can be explicitly retried with the same key,
   let attempts = 0;
   const keys: string[] = [];
   let committedId: string | null = null;
+  let fulfilledRetries = 0;
   await page.route("**/api/workhub/secondary-journeys", async route => {
     if (route.request().method() !== "POST") { await route.continue(); return; }
     attempts++;
@@ -108,6 +128,7 @@ test("lost secondary start response can be explicitly retried with the same key,
       await route.fulfill({ status: 503, contentType: "application/json", body: "{}" });
     } else {
       await route.fulfill({ response: committed });
+      fulfilledRetries++;
     }
   });
 
@@ -117,8 +138,13 @@ test("lost secondary start response can be explicitly retried with the same key,
   await expect(section.getByRole("button", { name: "引っ越し手続きをデモ開始" })).toBeDisabled();
   await section.getByRole("button", { name: "同じ依頼を安全に再確認・再試行" }).click();
 
-  const current = section.locator(".workhub-secondary-item").filter({ hasText: "引っ越した" });
-  await expect(current.filter({ hasText: "0/3ステップ" }).first()).toBeVisible();
+  // Wait for this route to finish before unregistering it. An older card
+  // from the desktop project is not proof that the retry completed.
+  await expect.poll(() => fulfilledRetries).toBe(1);
+  expect(committedId).toMatch(/^[A-Za-z0-9_-]+$/u);
+  const current = section.locator(`[data-journey-id="${committedId}"]`);
+  await expect(current).toContainText("0/3ステップ");
+  await expect(section.getByRole("button", { name: "同じ依頼を安全に再確認・再試行" })).toHaveCount(0);
   expect(attempts).toBe(2);
   expect(keys).toHaveLength(2);
   expect(keys[1]).toBe(keys[0]);
