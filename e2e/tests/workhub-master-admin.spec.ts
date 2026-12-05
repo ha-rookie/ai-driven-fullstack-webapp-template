@@ -62,6 +62,13 @@ const logInAndMockReadOnlyMasterData = async (page: Page) => {
   await viewer.getByLabel("マスタ項目").selectOption(enableId);
   const action = viewer.getByRole("link", { name: /有効・無効切替の下見へ/u });
   await expect(action).toBeVisible();
+  const viewport = page.viewportSize();
+  if (viewport && viewport.width <= 760) {
+    // Verify that a wide admin child cannot expand the document and move
+    // the real touch target away from its apparent viewport position.
+    await expect.poll(() => page.evaluate(() =>
+      document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width + 1);
+  }
   await action.click();
   await expect(page).toHaveURL(/#admin-master-availability$/u);
 
