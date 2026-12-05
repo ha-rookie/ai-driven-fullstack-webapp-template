@@ -69,3 +69,36 @@ test("#291 pagination: owner scoped SQL, bounded cursor, allowed sort/filter",as
   assert.equal(filter.ok,true);if(filter.ok)assert.deepEqual(filter.value.items.map(r=>r.id),["a"]);
  }finally{sqlite.close()}
 });
+
+test("#291 obsolete persisted views are isolated; explicit owner CAS replacement and deletion recover",async()=>{
+ const {sqlite,db,store}=setup();
+ try{
+  const pref=defaultTablePreference(def);
+  const input={tableId:def.id,name:"valid",schemaVersion:1,filters:{status:"draft"},
+   sort:{key:"updatedAt",direction:"desc"},columnOrder:pref.columnOrder,
+   visibleColumns:pref.visibleColumns,pageSize:10,density:"comfortable",isDefault:false};
+  const valid=await store.createView(input),old=await store.createView({...input,name:"old-secret"}),bad=await store.createView(input);
+  const foreignStore=new D1WorkhubTableViewsStore(db,"local","workhub-demo-ren");
+  const foreign=await foreignStore.createView(input);
+  const change=sqlite.prepare("UPDATE workhub_saved_views SET value_json=? WHERE id=?");
+  change.run(JSON.stringify({...old,schemaVersion:99,filters:{secret:"never-expose"},visibleColumns:["secret"]}),old.id);
+  change.run("{invalid-json",bad.id);
+  const listed=await store.listViews();
+  assert.equal(listed.length,3);
+  assert.deepEqual(listed.find(v=>v.id===valid.id),valid);
+  assert.deepEqual(listed.find(v=>v.id===old.id),{id:old.id,version:1,needsMigration:true});
+  assert.deepEqual(listed.find(v=>v.id===bad.id),{id:bad.id,version:1,needsMigration:true});
+  assert.equal(listed.some(v=>v.id===foreign.id),false);
+  assert.equal(JSON.stringify(listed).includes("never-expose"),false);
+  await assert.rejects(store.updateView(old.id,input,2),/version_conflict/);
+  await assert.rejects(store.updateView(foreign.id,input,1),/not_found/);
+  await assert.rejects(store.updateView(old.id,{...input,filters:{secret:"no"}},1),/Invalid saved filter/);
+  const recovered=await store.updateView(old.id,{...input,name:"replacement"},1);
+  assert.equal(recovered.version,2);
+  assert.deepEqual((await store.listViews()).find(v=>v.id===old.id),recovered);
+  await assert.rejects(store.deleteView(bad.id,2),/version_conflict/);
+  await store.deleteView(bad.id,1);
+  assert.equal((await store.listViews()).length,2);
+  assert.deepEqual(await foreignStore.getView(foreign.id),foreign);
+ }finally{sqlite.close()}
+});

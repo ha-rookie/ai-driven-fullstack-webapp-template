@@ -112,6 +112,8 @@ export const validateSavedView = (d: DataTableDefinition, value: unknown): Saved
     isDefault:value.isDefault as boolean,version:value.version as number,
   };
 };
+/** A persisted obsolete view exposes no old filters, columns, or user-defined label. */
+export type SavedViewListEntry = SavedView | {id:string;version:number;needsMigration:true};
 /** Schema changes/removed fields fail visibly: never silently reassign meanings. */
 export const resolveSavedView = (d:DataTableDefinition, v:unknown) => {
   try { return {view:validateSavedView(d,v),needsMigration:false as const}; }

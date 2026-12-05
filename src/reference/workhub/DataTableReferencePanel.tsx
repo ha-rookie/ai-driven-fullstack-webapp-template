@@ -1,7 +1,7 @@
 import {useEffect,useMemo,useState} from "react";
 import {tableFeatures,useTable} from "@tanstack/react-table";
 import {defaultTablePreference,normalizeTableUrl,resolveSavedView,travelTableDefinition as def,
- type SavedView,type TablePreference,type SortDirection} from "../../shared/data-table";
+ type SavedViewListEntry,type TablePreference,type SortDirection} from "../../shared/data-table";
 import {useUserPreferences} from "../../frontend/preferences/context";
 import type {WorkhubTableRow} from "./travel-request/table-query";
 import "./data-table.css";
@@ -32,7 +32,7 @@ export default function DataTableReferencePanel(){
  const prefs=useUserPreferences();
  const locale=prefs.resolved.locale==="en"?"en-US":"ja-JP";
  const [pref,setPref]=useState<TablePreference>(()=>defaultTablePreference(def));
- const [views,setViews]=useState<readonly SavedView[]>([]);
+ const [views,setViews]=useState<readonly SavedViewListEntry[]>([]);
  const [initial]=useState(readInitial);
  const [sort,setSort]=useState(initial.sort);
  const [direction,setDirection]=useState<SortDirection>(initial.direction);
@@ -53,7 +53,7 @@ export default function DataTableReferencePanel(){
   const controller=new AbortController();
   void Promise.all([
    api<{preference:TablePreference}>("/api/workhub/table-preferences","GET",undefined,controller.signal),
-   api<{views:SavedView[]}>("/api/workhub/saved-views","GET",undefined,controller.signal),
+   api<{views:SavedViewListEntry[]}>("/api/workhub/saved-views","GET",undefined,controller.signal),
   ]).then(([p,v])=>{
    if(controller.signal.aborted)return;
    setPref(p.preference);setViews(v.views);setSavedLoad("ready");
@@ -140,7 +140,7 @@ export default function DataTableReferencePanel(){
    }else{
     await api("/api/workhub/saved-views","POST",viewPayload());
    }
-   const r=await api<{views:SavedView[]}>("/api/workhub/saved-views");
+   const r=await api<{views:SavedViewListEntry[]}>("/api/workhub/saved-views");
    setViews(r.views);setMessage(edit?"保存ビューを更新しました":"保存ビューを登録しました");
   }catch(e){setMessage(e instanceof Error?e.message:"保存ビューを変更できませんでした")}
   finally{setBusy(false)}
@@ -151,13 +151,14 @@ export default function DataTableReferencePanel(){
   setBusy(true);setMessage("");
   try{
    await api("/api/workhub/saved-views/"+encodeURIComponent(old.id),"DELETE",{expectedVersion:old.version});
-   const r=await api<{views:SavedView[]}>("/api/workhub/saved-views");
+   const r=await api<{views:SavedViewListEntry[]}>("/api/workhub/saved-views");
    setViews(r.views);setSelected("");setMessage("保存ビューを削除しました");
   }catch(e){setMessage(e instanceof Error?e.message:"削除できませんでした")}
   finally{setBusy(false)}
  };
  const apply=(id:string)=>{
   setSelected(id);const candidate=views.find(v=>v.id===id);if(!candidate)return;
+  if("needsMigration" in candidate){setMessage("この保存ビューは更新が必要です。古い条件は適用せず、現在の設定で更新するか削除してください。");return}
   const result=resolveSavedView(def,candidate);
   if(!result.view){setMessage("この保存ビューは列や条件が変更されたため更新が必要です");return}
   const v=result.view;setName(v.name);setSort(v.sort.key);setDirection(v.sort.direction);
@@ -210,7 +211,7 @@ export default function DataTableReferencePanel(){
    <h3>個人用保存ビュー</h3>
    {savedLoad==="error"&&<p role="alert">保存ビューを取得できません。設定の確認が必要です。</p>}
    <label>保存ビュー<select aria-label="保存ビューを選択" value={selected} onChange={e=>apply(e.target.value)}>
-    <option value="">未選択</option>{views.map(v=><option key={v.id} value={v.id}>{v.name}</option>)}</select></label>
+    <option value="">未選択</option>{views.map(v=><option key={v.id} value={v.id}>{"needsMigration" in v?"更新が必要な保存ビュー ("+v.id.slice(0,8)+")":v.name}</option>)}</select></label>
    <label>ビュー名<input aria-label="保存ビュー名" value={name} maxLength={80} onChange={e=>setName(e.target.value)}/></label>
    <div className="workhub-table-actions">
     <button type="button" disabled={busy||savedLoad!=="ready"} onClick={()=>void saveView()}>新規保存</button>

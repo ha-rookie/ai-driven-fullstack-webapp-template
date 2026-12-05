@@ -1,4 +1,4 @@
-import {defaultTablePreference,travelTableDefinition as def,validateSavedView,validateTablePreference,type SavedView,type TablePreference} from "../shared/data-table";
+import {defaultTablePreference,travelTableDefinition as def,validateSavedView,validateTablePreference,type SavedView,type SavedViewListEntry,type TablePreference} from "../shared/data-table";
 type Env="local"|"test"|"preview"|"production";
 interface PrefRow{version:number;value_json:string}
 interface ViewRow{id:string;version:number;value_json:string}
@@ -23,13 +23,17 @@ export class D1WorkhubTableViewsStore{
   if(!changed(result))throw new Error("version_conflict");
   return next;
  }
- async listViews():Promise<readonly SavedView[]>{
+ async listViews():Promise<readonly SavedViewListEntry[]>{
   const rows=await this.db.prepare("SELECT id,version,value_json FROM workhub_saved_views WHERE environment=? AND user_id=? AND table_id=? ORDER BY updated_at DESC LIMIT 21").bind(this.env,this.user,def.id).all<ViewRow>();
   if((rows.results??[]).length>20)throw new Error("Saved view count invalid");
   return (rows.results??[]).map(row=>{
-   const view=validateSavedView(def,JSON.parse(row.value_json));
-   if(row.id!==view.id||row.version!==view.version)throw new Error("Stored view version mismatch");
-   return view;
+   // Only trusted row metadata is returned for obsolete or malformed payloads.
+   if(!/^[a-f0-9-]{36}$/u.test(row.id)||!Number.isSafeInteger(row.version)||row.version<1)throw new Error("Stored view metadata invalid");
+   try{
+    const view=validateSavedView(def,JSON.parse(row.value_json));
+    if(row.id!==view.id||row.version!==view.version)throw new Error("Stored view version mismatch");
+    return view;
+   }catch{return {id:row.id,version:row.version,needsMigration:true as const}}
   });
  }
  async getView(id:string):Promise<SavedView|null>{
@@ -50,7 +54,8 @@ export class D1WorkhubTableViewsStore{
  }
  async updateView(id:string,input:unknown,expectedVersion:number):Promise<SavedView>{
   if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1)throw new TypeError("Invalid expectedVersion");
-  const existing=await this.getView(id);
+  // Explicit replacement uses owner-scoped row metadata, never obsolete payload semantics.
+  const existing=await this.db.prepare("SELECT version FROM workhub_saved_views WHERE environment=? AND user_id=? AND table_id=? AND id=?").bind(this.env,this.user,def.id,id).first<{version:number}>();
   if(!existing)throw new Error("not_found");
   if(existing.version!==expectedVersion)throw new Error("version_conflict");
   const view=validateSavedView(def,{...(input as object),id,version:expectedVersion+1});
