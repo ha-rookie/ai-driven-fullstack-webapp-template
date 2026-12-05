@@ -1,0 +1,11 @@
+.notification-preferences-panel{margin-block:1rem;min-width:0;overflow-wrap:anywhere}
+.notification-pref-heading{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.5rem}
+.notification-pref-heading h2{margin:0}
+.notification-preferences-panel fieldset{min-width:0;border:1px solid currentColor;border-radius:.5rem;padding:.75rem;margin-block:.75rem}
+.notification-preferences-panel legend{font-weight:700;max-width:100%;padding-inline:.25rem}
+.notification-pref-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.75rem}
+.notification-pref-channel{min-width:0}
+.notification-pref-choice{display:grid;gap:.35rem;min-width:0}
+.notification-pref-choice select{width:100%;min-width:0;max-width:100%;min-height:44px;font:inherit;color:inherit;background:var(--workhub-surface,Canvas);border:1px solid currentColor;border-radius:.35rem;padding:.35rem}
+.notification-preferences-panel button{min-height:44px;max-width:100%;white-space:normal}
+.notification-preferences-panel :focus-visible{outline:2px solid currentColor;outline-offset:3px}
