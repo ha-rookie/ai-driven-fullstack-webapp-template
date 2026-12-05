@@ -57,6 +57,10 @@ export class D1PersonalizationStore implements PersonalizationStore {
     return { ...this.scope, placement, version:row.version, items:[...validated].sort((a,b)=>a.displayOrder-b.displayOrder) };
   }
   async listRecords(): Promise<readonly PersonalizationRecord[]> {
+    return (await this.readSnapshot()).records;
+  }
+  /** Placement versions and records are observed in the same D1 batch. */
+  async readSnapshot(): Promise<{records: readonly PersonalizationRecord[]; placementVersions: Readonly<Record<string,number>>; observedAt:number}> {
     const now = this.now(), owner = this.owner(), types = this.policy.recentTypes;
     const typePredicate = types.length ? "target_type IN ("+types.map(()=>"?").join(",")+")" : "0";
     const result = await this.db.batch([
@@ -68,9 +72,12 @@ export class D1PersonalizationStore implements PersonalizationStore {
     const favorites = (result[0].results as FavoriteRow[]).map(r=>({...this.scope,kind:"favorite" as const,target:{type:r.target_type,key:r.target_key},createdAt:r.created_at,version:r.version}));
     const placements = result[1].results as PlacementRow[];
     if (placements.length>this.policy.placements.length) throw new Error("Invalid stored placements");
-    const pins = placements.flatMap(r=>this.decodePlacement(r,now).items);
+    const decoded = placements.map(r=>this.decodePlacement(r,now));
+    const versions = Object.fromEntries(this.policy.placements.map(p=>[p,0]));
+    for(const placement of decoded) versions[placement.placement]=placement.version;
+    const pins = decoded.flatMap(r=>r.items);
     const recents = (result[2].results as RecentRow[]).map(r=>({...this.scope,kind:"recent" as const,target:{type:r.target_type,key:r.target_key},lastAccessedAt:r.last_accessed_at}));
-    return validatePersonalizationRecords([...favorites,...pins,...recents],this.scope,this.policy,now);
+    return {records:validatePersonalizationRecords([...favorites,...pins,...recents],this.scope,this.policy,now),placementVersions:Object.freeze(versions),observedAt:now};
   }
   async addFavorite(input: PersonalizationTarget): Promise<"added"|"already_present"|"limit"> {
     const t=this.target(input), owner=this.owner(), now=this.now();
