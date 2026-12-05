@@ -9,7 +9,7 @@ import {
 
 const now = 2_000_000_000_000, day = 86_400_000;
 const scope: PersonalizationScope = { userId: "user-a", environment: "local" };
-const policy: PersonalizationPolicy = { targetTypes: ["app", "saved_view", "document", "sensitive"], recentTypes: ["app", "document"], placements: ["home", "launcher"], maxFavorites: 3, maxPinnedPerPlacement: 2, maxRecent: 3, recentMaxAgeDays: 30 };
+const policy: PersonalizationPolicy = { targetTypes: ["app", "saved_view", "document", "sensitive"], recentTypes: ["app", "document"], placements: ["home", "launcher"], maxFavorites: 3, maxPinnedPerPlacement: 2, maxRecent: 4, recentMaxAgeDays: 30 };
 const target = (key: string, type = "app"): PersonalizationTarget => ({ type, key });
 const favorite = (key = "a", type = "app"): Favorite => ({ ...scope, kind: "favorite", target: target(key, type), createdAt: now - 100, version: 1 });
 const pin = (key = "a", displayOrder = 0, placement = "home"): Pinned => ({ ...scope, kind: "pinned", target: target(key), createdAt: now - 100, version: 1, placement, displayOrder });
@@ -26,7 +26,7 @@ test("#292 policy and reference strict shape, bounded identifiers, explicit allo
 });
 test("#292 records keep distinct semantics and reject foreign scopes, duplicates and unsafe state", () => {
   assert.equal(validatePersonalizationRecords([favorite(), pin(), recent(), pin("a", 0, "launcher")], scope, policy, now).length, 4);
-  for (const records of [[{ ...favorite(), userId: "user-b" }], [{ ...favorite(), environment: "production" }], [favorite(), favorite()], [pin("a"), pin("b")], [pin("a", 1)], [pin("a", 0, "unknown")], [recent("a", "app", now + 1)], [{ ...favorite(), version: 0 }], [{ ...favorite(), rawQuery: "private" }], [favorite("a"), favorite("b"), favorite("c"), favorite("d")], [recent(), recent()], [null], new Array(1)]) {
+  for (const records of [[{ ...favorite(), userId: "user-b" }], [{ ...favorite(), environment: "production" }], [favorite(), favorite()], [pin("a"), pin("b")], [pin("a", 1)], [pin("a", 0, "unknown")], [recent("a", "app", now + 1)], [{ ...favorite(), version: 0 }], [{ ...favorite(), rawQuery: "private" }], [favorite("a"), favorite("b"), favorite("c"), favorite("d")], [recent(), recent()], [recent('a'), recent('b'), recent('c'), recent('d'), recent('e')], [null], new Array(1)]) {
     assert.throws(() => validatePersonalizationRecords(records, scope, policy, now));
   }
 });
