@@ -1,4 +1,4 @@
-import {useEffect,useMemo,useState} from "react";
+import {useCallback,useEffect,useMemo,useState} from "react";
 import {tableFeatures,useTable} from "@tanstack/react-table";
 import {defaultTablePreference,normalizeTableUrl,resolveSavedView,travelTableDefinition as def,
  type SavedViewListEntry,type TablePreference,type SortDirection} from "../../shared/data-table";
@@ -7,6 +7,7 @@ import {createWorkhubReferenceLocalization} from "./LocalizationReferencePanel";
 import type {Localization} from "../../shared/localization";
 import type {WorkhubTableRow} from "./travel-request/table-query";
 import "./data-table.css";
+import {PersonalizationControls,usePersonalization} from "./WorkhubPersonalization";
 const features=tableFeatures({});
 const tableCellText=(key:string,value:unknown,l10n:Localization)=>{
  if(key==="updatedAt"&&typeof value==="string"){
@@ -41,6 +42,7 @@ const api=async<T,>(url:string,method="GET",body?:unknown,signal?:AbortSignal):P
  return r.json() as Promise<T>;
 };
 export default function DataTableReferencePanel(){
+ const personal=usePersonalization();
  const prefs=useUserPreferences();
  const l10n=useMemo(()=>createWorkhubReferenceLocalization(prefs.resolved),[prefs.resolved.locale,prefs.resolved.timezone]);
  const t=l10n.t;
@@ -171,8 +173,9 @@ export default function DataTableReferencePanel(){
   }catch(e){setMessage(errorText(e,l10n,"table.delete_failed"))}
   finally{setBusy(false)}
  };
- const apply=(id:string)=>{
-  setSelected(id);const candidate=views.find(v=>v.id===id);if(!candidate)return;
+ const selectedView=views.find(v=>v.id===selected&&!("needsMigration" in v));
+ const apply=useCallback((id:string,source:readonly SavedViewListEntry[]=views)=>{
+  setSelected(id);const candidate=source.find(v=>v.id===id);if(!candidate)return;
   if("needsMigration" in candidate){setMessage(t("table.migration_required"));return}
   const result=resolveSavedView(def,candidate);
   if(!result.view){setMessage(t("table.migration_invalid"));return}
@@ -180,7 +183,19 @@ export default function DataTableReferencePanel(){
   setStatus(v.filters.status??"");setCursor(null);
   setPref(p=>({...p,columnOrder:v.columnOrder,visibleColumns:v.visibleColumns,pageSize:v.pageSize,density:v.density}));
   setMessage(t("table.view_applied"));
- };
+ },[views,t]);
+ useEffect(()=>{
+  if(!personal.openView)return;
+  const id=personal.openView.id,controller=new AbortController();
+  void api<{views:SavedViewListEntry[]}>("/api/workhub/saved-views","GET",undefined,controller.signal).then(r=>{
+   if(controller.signal.aborted)return;
+   setViews(r.views);
+   if(!r.views.some(v=>v.id===id&&!("needsMigration" in v))){setMessage(t("table.migration_required"));personal.finishView();return;}
+   apply(id,r.views);personal.finishView();
+   document.getElementById("workhub-data-table")?.scrollIntoView({block:"start"});
+  }).catch(()=>{if(!controller.signal.aborted){setMessage(t("table.saved_load_failed"));personal.finishView();}});
+  return()=>controller.abort();
+ },[personal.openView,personal.finishView,apply,t]);
  return <section className="workhub-table-foundation" id="workhub-data-table" aria-labelledby="workhub-data-table-heading" data-testid="workhub-data-table" lang={prefs.resolved.locale}>
   <div className="workhub-section-heading"><div><span className="workhub-card-label">DATA TABLE / SAVED VIEWS</span>
    <h2 id="workhub-data-table-heading">{t("table.title")}</h2></div>
@@ -227,6 +242,7 @@ export default function DataTableReferencePanel(){
    {savedLoad==="error"&&<p role="alert">{t("table.saved_error")}</p>}
    <label>{t("table.saved_views")}<select aria-label={t("table.select_view")} value={selected} onChange={e=>apply(e.target.value)}>
     <option value="">{t("table.unselected")}</option>{views.map(v=><option key={v.id} value={v.id}>{"needsMigration" in v?t("table.migration_option",{id:v.id.slice(0,8)}):v.name}</option>)}</select></label>
+   {savedLoad==="ready"&&selectedView&&!("needsMigration" in selectedView)&&<PersonalizationControls target={{type:"saved_view",key:selectedView.id}} label={selectedView.name}/>}
    <label>{t("table.view_name")}<input aria-label={t("table.view_name_control")} value={name} maxLength={80} onChange={e=>setName(e.target.value)}/></label>
    <div className="workhub-table-actions">
     <button type="button" disabled={busy||savedLoad!=="ready"} onClick={()=>void saveView()}>{t("table.create")}</button>

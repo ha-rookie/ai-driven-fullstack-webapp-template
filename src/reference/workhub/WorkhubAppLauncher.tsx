@@ -2,17 +2,20 @@ import { useEffect, useMemo, useState } from "react";
 import { selectWorkhubHomeShortcuts, type WorkhubAppEntry } from "./app-catalog";
 import { listWorkhubRequestIntents } from "./request-intents";
 import WorkhubSecondaryJourneys from "./WorkhubSecondaryJourneys";
+import {PersonalizationControls,usePersonalization} from "./WorkhubPersonalization";
 
 type LoadState = "loading" | "ready" | "unavailable" | "forbidden";
 
 /** Stage 1 Basic App Launcher; current membership is resolved only by the Worker. */
 export default function WorkhubAppLauncher() {
+  const personal=usePersonalization();
   const [apps, setApps] = useState<readonly WorkhubAppEntry[]>([]);
   const [secondaryRole, setSecondaryRole] = useState<"employee" | "corporate" | null>(null);
   const [state, setState] = useState<LoadState>("loading");
   const [refresh, setRefresh] = useState(0);
   const [category, setCategory] = useState("all");
   const [query, setQuery] = useState("");
+  const [personalFilter, setPersonalFilter] = useState<"all"|"favorite"|"recent">("all");
 
   useEffect(() => {
     const abort = new AbortController();
@@ -40,11 +43,19 @@ export default function WorkhubAppLauncher() {
   const homeShortcuts = useMemo(() => selectWorkhubHomeShortcuts(apps), [apps]);
   const requestIntents = useMemo(() => listWorkhubRequestIntents(apps, secondaryRole !== null), [apps, secondaryRole]);
   const categories = useMemo(() => Array.from(new Set(apps.map(app => app.category))), [apps]);
-  const visibleApps = useMemo(() => apps.filter(app =>
-    (category === "all" || app.category === category)
-    && (query.trim() === "" || [app.displayName, app.description, app.category]
-      .some(value => value.toLocaleLowerCase("ja-JP").includes(query.trim().toLocaleLowerCase("ja-JP")))),
-  ), [apps, category, query]);
+  const personalUnavailable = personalFilter !== "all" && personal.state !== "ready";
+  const visibleApps = useMemo(() => {
+    // The current app catalog remains authoritative for launchability.
+    // Preserve server ordering for favorites/recent and never derive access from saved references.
+    const source = personalFilter === "all" ? apps : personal.state === "ready"
+      ? (personal.snapshot?.items ?? []).filter(i => i.kind === personalFilter && i.target.type === "app")
+        .flatMap(i => apps.filter(app => app.key === i.target.key && app.availability === "available" && app.launchTarget))
+      : [];
+    return source.filter(app =>
+      (category === "all" || app.category === category)
+      && (query.trim() === "" || [app.displayName, app.description, app.category]
+        .some(value => value.toLocaleLowerCase("ja-JP").includes(query.trim().toLocaleLowerCase("ja-JP")))));
+  }, [apps, category, query, personalFilter, personal.state, personal.snapshot]);
 
   return <>
     <section className="workhub-home-apps" aria-labelledby="workhub-home-apps-title">
@@ -59,7 +70,7 @@ export default function WorkhubAppLauncher() {
       {state === "ready" && (homeShortcuts.length === 0
         ? <p className="workhub-empty-state">現在起動できるアプリはありません。</p>
         : <div className="workhub-home-apps-grid">
-          {homeShortcuts.map(app => <a key={app.key} className="workhub-home-apps-card" href={app.launchTarget}>
+          {homeShortcuts.map(app => <a key={app.key} className="workhub-home-apps-card" href={app.launchTarget} onClick={()=>personal.recordApp(app.key)}>
             <span className="workhub-card-label">{app.category}</span>
             <strong>{app.displayName}</strong>
             <small>{app.description}</small>
@@ -99,7 +110,12 @@ export default function WorkhubAppLauncher() {
       <div className="workhub-app-filters">
         <label>アプリを検索<input type="search" aria-controls="workhub-app-results" value={query} onChange={event => setQuery(event.target.value)} placeholder="アプリ名・業務から探す" /></label>
         <label>カテゴリ<select aria-controls="workhub-app-results" value={category} onChange={event => setCategory(event.target.value)}><option value="all">すべて</option>{categories.map(item => <option key={item} value={item}>{item}</option>)}</select></label>
+        <label>表示対象<select aria-controls="workhub-app-results" value={personalFilter} onChange={event => {
+          const value=event.target.value;
+          if(value==="all"||value==="favorite"||value==="recent")setPersonalFilter(value);
+        }}><option value="all">すべてのアプリ</option><option value="favorite">お気に入りのアプリ</option><option value="recent">最近使ったアプリ</option></select></label>
       </div>
+      {personalUnavailable ? <p role={personal.state==="error"?"alert":"status"}>{personal.state==="error"?"個人設定を取得できません。すべてのアプリは引き続き利用できます。":"個人設定を確認しています…"}</p> : <>
       <p className="workhub-app-result-count" role="status" aria-live="polite" aria-atomic="true">{visibleApps.length}件のアプリが見つかりました。</p>
       <div id="workhub-app-results" role="region" aria-label="アプリ検索結果">
       {visibleApps.length === 0 ? <p className="workhub-empty-state">{apps.length === 0 ? "現在表示できるアプリはありません。" : "条件に一致するアプリはありません。"}</p> :
@@ -109,12 +125,14 @@ export default function WorkhubAppLauncher() {
             <h3>{app.displayName}</h3>
             <p>{app.description}</p>
             <small>{app.sourceSystem}</small>
+            {app.availability === "available" && app.launchTarget && <PersonalizationControls target={{type:"app",key:app.key}} label={app.displayName}/> }
             {app.availability === "available" && app.launchTarget
-              ? <a href={app.launchTarget} className="workhub-app-open" aria-label={`${app.displayName}を開く`}>開く →</a>
+              ? <a href={app.launchTarget} className="workhub-app-open" aria-label={`${app.displayName}を開く`} onClick={()=>personal.recordApp(app.key)}>開く →</a>
               : <span className="workhub-app-unavailable" aria-label={`${app.displayName}は接続準備中`}>接続準備中</span>}
           </article>)}
         </div>}
       </div>
+      </>}
     </>}
     </section>
   </>;
