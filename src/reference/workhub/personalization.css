@@ -1,0 +1,11 @@
+.personalization-panel{margin-block:1rem;padding:1rem;border:1px solid currentColor;border-radius:.75rem;min-width:0}
+.personalization-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1rem}
+.personalization-groups section{min-width:0;overflow-wrap:anywhere}
+.personalization-groups h3{font-size:1rem;margin-block:.5rem}
+.personalization-groups ul{list-style:none;padding:0;margin:0}
+.personalization-groups li{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin-block:.5rem}
+.personalization-controls{display:flex;flex-wrap:wrap;gap:.4rem;margin-block:.35rem}
+.personalization-panel button,.personalization-controls button,.personalization-open{font:inherit;font-size:.875rem;min-height:44px;padding:.35rem .6rem;border:1px solid currentColor;border-radius:.4rem;color:inherit;background:transparent;cursor:pointer}
+.personalization-controls button[aria-pressed=true]{font-weight:700}
+.personalization-panel button:disabled,.personalization-controls button:disabled{opacity:.55;cursor:default}
+.personalization-panel button:focus-visible,.personalization-controls button:focus-visible,.personalization-open:focus-visible{outline:2px solid currentColor;outline-offset:3px}

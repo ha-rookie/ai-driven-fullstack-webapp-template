@@ -13,6 +13,7 @@ import { TravelReportRecovery } from "./reference/workhub/TravelReportRecovery";
 import type { WorkhubTravelReportStatus } from "./reference/workhub/report-status";
 import { listActionRequiredMyRequests } from "./reference/workhub/my-requests";
 import WorkhubAppLauncher from "./reference/workhub/WorkhubAppLauncher";
+import {PersonalizationProvider,PersonalizationHome,PersonalizationControls,PersonalizationDocumentOpen} from "./reference/workhub/WorkhubPersonalization";
 import LocalizationReferencePanel, { createWorkhubReferenceLocalization } from "./reference/workhub/LocalizationReferencePanel";
 import ThemeReferencePanel, { WorkhubThemeSurface } from "./reference/workhub/ThemeReferencePanel";
 import DataTableReferencePanel from "./reference/workhub/DataTableReferencePanel";
@@ -966,6 +967,7 @@ function TravelWorkspace() {
             <button type="button" disabled><span aria-hidden="true">▣</span><strong>PCを交換したい</strong><small>Showcase準備中</small></button>
           </div>
         </section>
+        <PersonalizationHome />
         <WorkhubAppLauncher />
         <section className="workhub-people" id="workhub-people" aria-labelledby="workhub-people-title">
           <div className="workhub-section-heading">
@@ -995,6 +997,8 @@ function TravelWorkspace() {
                   <article id={`workhub-document-${doc.id}`} tabIndex={-1} className="workhub-document-card" aria-label={`文書 ${doc.title}`} key={doc.id}>
                     <div className="workhub-document-card-top"><span>{doc.category}</span><strong className={`workhub-document-state is-${doc.state}`}>{doc.state === "current" ? "現行" : doc.state === "stale" ? "要再確認" : "旧版・参照注意"}</strong></div>
                     <strong className="workhub-document-title">{doc.title}</strong>
+                    <PersonalizationControls target={{type:"document",key:doc.id}} label={doc.title}/>
+                    <PersonalizationDocumentOpen id={doc.id} label={doc.title}/>
                     <p>{doc.summary}</p>
                     <dl><div><dt>版</dt><dd>v{doc.version}</dd></div><div><dt>管理者</dt><dd>{doc.ownerLabel}</dd></div><div><dt>確認日：</dt><dd>{doc.reviewedAt}</dd></div></dl>
                     {doc.state === "superseded" && <p className="workhub-document-warning">現行文書：{doc.replacementTitle ?? "管理者に確認してください"}</p>}
@@ -1138,7 +1142,7 @@ export default function App() {
             <span>表示設定を取得できませんでした。端末の配色設定で続行しています。認証状態や業務データには影響しません。</span>
             <button className="workhub-secondary-button" type="button" onClick={reloadPreferences}>表示設定を再読み込み</button>
           </aside>}
-          {window.location.pathname.startsWith("/admin") ? <AdminPortal /> : <TravelWorkspace />}
+          {window.location.pathname.startsWith("/admin") ? <AdminPortal /> : <PersonalizationProvider key={auth.user?.id ?? "unknown"}><TravelWorkspace /></PersonalizationProvider>}
         </>
       : auth.status === "error"
         ? <main className="workhub-loading"><Brand /><h1>ログイン状態を確認できません</h1><p>通信状態を確認してから、もう一度お試しください。</p><button className="workhub-primary-button workhub-retry-button" type="button" onClick={() => void auth.synchronize()}>再試行</button></main>

@@ -2,11 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import { selectWorkhubHomeShortcuts, type WorkhubAppEntry } from "./app-catalog";
 import { listWorkhubRequestIntents } from "./request-intents";
 import WorkhubSecondaryJourneys from "./WorkhubSecondaryJourneys";
+import {PersonalizationControls,usePersonalization} from "./WorkhubPersonalization";
 
 type LoadState = "loading" | "ready" | "unavailable" | "forbidden";
 
 /** Stage 1 Basic App Launcher; current membership is resolved only by the Worker. */
 export default function WorkhubAppLauncher() {
+  const personal=usePersonalization();
   const [apps, setApps] = useState<readonly WorkhubAppEntry[]>([]);
   const [secondaryRole, setSecondaryRole] = useState<"employee" | "corporate" | null>(null);
   const [state, setState] = useState<LoadState>("loading");
@@ -59,7 +61,7 @@ export default function WorkhubAppLauncher() {
       {state === "ready" && (homeShortcuts.length === 0
         ? <p className="workhub-empty-state">現在起動できるアプリはありません。</p>
         : <div className="workhub-home-apps-grid">
-          {homeShortcuts.map(app => <a key={app.key} className="workhub-home-apps-card" href={app.launchTarget}>
+          {homeShortcuts.map(app => <a key={app.key} className="workhub-home-apps-card" href={app.launchTarget} onClick={()=>personal.recordApp(app.key)}>
             <span className="workhub-card-label">{app.category}</span>
             <strong>{app.displayName}</strong>
             <small>{app.description}</small>
@@ -109,8 +111,9 @@ export default function WorkhubAppLauncher() {
             <h3>{app.displayName}</h3>
             <p>{app.description}</p>
             <small>{app.sourceSystem}</small>
+            {app.availability === "available" && app.launchTarget && <PersonalizationControls target={{type:"app",key:app.key}} label={app.displayName}/> }
             {app.availability === "available" && app.launchTarget
-              ? <a href={app.launchTarget} className="workhub-app-open" aria-label={`${app.displayName}を開く`}>開く →</a>
+              ? <a href={app.launchTarget} className="workhub-app-open" aria-label={`${app.displayName}を開く`} onClick={()=>personal.recordApp(app.key)}>開く →</a>
               : <span className="workhub-app-unavailable" aria-label={`${app.displayName}は接続準備中`}>接続準備中</span>}
           </article>)}
         </div>}
