@@ -30,6 +30,13 @@ test("#292 authenticated personalization keyboard, bounded requests, separate se
  await expect(favorite.getByRole("link",{name:"出張申請",exact:true})).toBeVisible();
  expect(requests.slice(before)).toEqual(["CSRF","POST","GET"]);
  const favoriteMs=Date.now()-start;
+ const viewFilter=launcher.getByRole("combobox",{name:"表示対象"});
+ const beforeFilter=requests.length;
+ await viewFilter.selectOption("favorite");
+ await expect(launcher.getByRole("link",{name:"出張申請を開く",exact:true})).toBeVisible();
+ await expect(launcher.getByRole("link",{name:"交通費・経費精算を開く",exact:true})).toHaveCount(0);
+ await viewFilter.selectOption("all");
+ expect(requests.length).toBe(beforeFilter);
  await pin.click();await expect(pin).toHaveAttribute("aria-pressed","true");
  await expect(pins.getByRole("link",{name:"交通費・経費精算"})).toBeVisible();
  const travelPin=launcher.getByRole("button",{name:"出張申請のホームピン留め",exact:true});
@@ -38,6 +45,13 @@ test("#292 authenticated personalization keyboard, bounded requests, separate se
  const up=pins.getByRole("button",{name:"出張申請を上へ",exact:true});
  await up.focus();await up.press("Enter");
  await expect(pins.getByRole("link").first()).toHaveText("出張申請");
+ await launcher.getByRole("link",{name:"文書・ナレッジを開く",exact:true}).click();
+ await expect(recent.getByRole("link",{name:"文書・ナレッジ",exact:true})).toBeVisible();
+ const beforeRecentFilter=requests.length;
+ await viewFilter.selectOption("recent");
+ await expect(launcher.getByRole("link",{name:"文書・ナレッジを開く",exact:true})).toBeVisible();
+ await viewFilter.selectOption("all");
+ expect(requests.length).toBe(beforeRecentFilter);
  const doc=page.getByRole("button",{name:"出張と経費精算の手順（デモ）を確認",exact:true});
  await doc.click();await expect(recent.getByRole("link",{name:"出張と経費精算の手順（デモ）"})).toBeVisible();
  const other=await browser.newContext({locale:"ja-JP",viewport:{width:390,height:844}});
@@ -46,7 +60,8 @@ test("#292 authenticated personalization keyboard, bounded requests, separate se
   const secondHome=second.locator("#workhub-personalization");
   await expect(secondHome.getByRole("region",{name:"お気に入り",exact:true}).getByRole("link",{name:"出張申請",exact:true})).toBeVisible();
   await expect(secondHome.getByRole("region",{name:"ホームのピン留め"}).getByRole("link",{name:"交通費・経費精算"})).toBeVisible();
-  expect(await second.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);
+  await expect(secondHome.getByRole("region",{name:"最近使った項目"}).getByRole("link",{name:"出張と経費精算の手順（デモ）"})).toBeVisible();
+  expect(await secondHome.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
  }finally{await other.close();}
  const foreign=await browser.newContext({locale:"ja-JP"});
  try{const p=await foreign.newPage();await login(p,/Ren Manager/u);await expect(p.locator("#workhub-personalization").getByRole("link",{name:"出張申請",exact:true})).toHaveCount(0);}finally{await foreign.close();}
