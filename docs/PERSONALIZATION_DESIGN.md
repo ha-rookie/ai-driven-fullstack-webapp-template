@@ -1,0 +1,19 @@
+# Personalization Foundation (#292)
+
+## Phase 1: provider-neutral contract
+
+Personalization stores only a server-issued opaque target reference (type/key), owner and RuntimeEnvironment, timestamps and ordering/version metadata. No title, URL, raw search, business payload, device fingerprint or credentials are stored. Type and placement allowlists are project policy, not WORKHUB role names. The key syntax is a bounded identifier, not a privacy classifier: the trusted adapter must issue opaque identifiers, never encode PII or search text. A saved_view target can refer to #291 by opaque ID, but its later resolver must check current owner and environment. #288 remains separate.
+
+- Favorite: explicit saved target, unique per owner/environment/target; createdAt and version. An add of the same target is idempotent at the future store.
+- Pinned: explicit ordered target per placement, independent of Favorite. Same target can appear in different placements. Contiguous zero-based order; placement aggregate version (0 only for empty/uncreated) gates reorder. A proposed reorder must be an exact permutation of current membership, never a silent last-write-wins update.
+- Recent: deduplicated target and lastAccessedAt, not an implicit Favorite. Project allowlist for recording and rendering history, plus maximum count and age. On policy change, previously sensitive/expired records are excluded before any resolver call. No browser history or raw queries.
+
+Policy requires explicit target/recent-type/placement lists, positive bounded limits (each <=100, age <=365 days, placements <=16, total batch <=256). No default project role, retention, or resource type is implicitly trusted. Timestamps are integer UTC epoch milliseconds from trusted server clock; reject future or invalid persisted times. Sort favorites newest first, pins by placement then order, recents newest first, ties by target identity; deterministic code-point comparisons. No access-count tracking.
+
+## Authorization and failure semantics
+
+The caller supplies authenticated server-derived owner/environment; this is not a client-side authorization boundary. Strictly validate stored records and scope, duplicate identities, contiguous pin order and size before invoking a single bounded current-authorization batch resolver. The resolver must be invoked inside the trusted server on every read; it must check actual current identity, membership, role, target existence and scope, and return a safe display label only for an authorized current target. No result is cached by this helper. Provider reply must match the exact distinct requested target set; malformed, missing, duplicate, extra, unknown or unavailable replies, or exceptions, return unavailable with no items. Unauthorized/deleted targets are omitted completely; they never expose a reference or label to the caller. Unavailable differs from ready-empty, and never triggers deletion. Do not expose resolver input, stored records or internal error details via API; no admin/AI bypass. A new mutation still requires server authorization; Phase1 has no mutation, API, persistence or actual authentication integration.
+
+## Validation and future slices
+
+Unit tests exercise strict shapes/allowlists, scope mismatch, separate semantics, retention and sensitive exclusions, duplicate/oversize/ordering rejection, exact bounded batch, role-loss/deleted/unavailable/invalid provider response, safe label projection and placement reorder conflict. Existing test runner automatically discovers the new file. Phase 2: owner/environment D1 storage, atomic limits/uniqueness, placement CAS, recent pruning, isolated local migration and persistence tests. Phase 3: authenticated API, CSRF, operation mode, current authorization on write/read. Phase 4: WORKHUB reference UI, cross-device and accessible/performance evidence. These are not completed by Phase 1. No remote migration/deployment/secrets or permission changes.
