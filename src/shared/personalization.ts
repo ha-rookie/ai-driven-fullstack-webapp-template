@@ -235,3 +235,16 @@ export async function resolvePersonalization(
     return { status: "ready", items };
   } catch { return unavailable(); }
 }
+
+/** Internal server storage contract; raw references are not an authorized API response. */
+export interface PersonalizationStore {
+  listRecords(): Promise<readonly PersonalizationRecord[]>;
+  addFavorite(target: PersonalizationTarget): Promise<"added" | "already_present" | "limit">;
+  removeFavorite(target: PersonalizationTarget): Promise<boolean>;
+  getPinned(placement: string): Promise<PinnedPlacement>;
+  pin(placement: string, target: PersonalizationTarget, expectedVersion: number): Promise<PinnedPlacement>;
+  unpin(placement: string, target: PersonalizationTarget, expectedVersion: number): Promise<PinnedPlacement>;
+  reorderPinned(placement: string, targets: readonly PersonalizationTarget[], expectedVersion: number): Promise<PinnedPlacement>;
+  recordRecent(target: PersonalizationTarget): Promise<void>;
+  pruneRecent(): Promise<void>;
+}

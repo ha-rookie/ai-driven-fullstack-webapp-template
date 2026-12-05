@@ -228,3 +228,7 @@ Issue #21 adds a Local-first benchmark harness and a separate manual Preview cap
 - remote performance testing is an External Resource Budget decision and is not scheduled or run for every PR
 
 Detailed procedures are defined in `docs/PERFORMANCE_CAPACITY.md`.
+
+## Personalization storage (#292)
+
+Migration 0040 creates owner/environment scoped Favorites, Pinned placement aggregates and Recent records. Atomic count/unique constraints, placement CAS and bounded history are specified in [PERSONALIZATION_DESIGN.md](PERSONALIZATION_DESIGN.md). These tables store opaque references only. Local D1 tests apply the migration; no remote application or scheduled cleanup is authorized by this change.
