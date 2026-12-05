@@ -9,7 +9,7 @@ function exactRequest(q) {
     typeof q.targetSha === "string" && /^[a-f0-9]{40}$/.test(q.targetSha) &&
     ["preview","production"].includes(q.environment) && Number.isSafeInteger(q.expiresAt);
 }
-export async function admitDeployRequest(q, policy, observed, claim, now) {
+function validateDeployEvidence(q, policy, observed, now) {
   const deny = reason => ({admitted:false, reason});
   const fresh = t => Number.isSafeInteger(t) && t <= now && now - t <= 60_000;
   const boundedExpiry = t => Number.isSafeInteger(t) && t > now && t - now <= 900_000;
@@ -44,14 +44,53 @@ export async function admitDeployRequest(q, policy, observed, claim, now) {
         p.environment !== q.environment || p.requiredReviewers !== true ||
         p.noBypass !== true || p.selfReviewPrevented !== true ||
         !fresh(p.observedAt)) return deny("environment");
-    if (typeof claim !== "function") return deny("replay-store");
-    // This adapter MUST atomically consume both unique keys in durable storage.
-    const claimed = await claim({repositoryId:q.repositoryId,requestId:q.requestId,approvalId:a.approvalId});
-    if (claimed !== true) return deny("replay");
-    return {admitted:true, reason:"offline-admission-only"};
+    return {admitted:true, actorId:e.actorId, approvalId:a.approvalId, approverId:a.approverId};
   } catch {
     return deny("evidence-or-store-error");
   }
+}
+
+export async function admitDeployRequest(q, policy, observed, claim, now) {
+  const deny = reason => ({admitted:false, reason});
+  try {
+    const evidence=validateDeployEvidence(q,policy,observed,now);
+    if(!evidence.admitted)return evidence;
+    if(typeof claim!=="function")return deny("replay-store");
+    const claimed=await claim({repositoryId:q.repositoryId,requestId:q.requestId,approvalId:evidence.approvalId});
+    if(claimed!==true)return deny("replay");
+    return {admitted:true,reason:"offline-admission-only"};
+  }catch{return deny("evidence-or-store-error");}
+}
+
+/** Offline sequencing only. Both samples must come from a trusted provider.
+ * Consumes the claim once, then re-reads all evidence; never executes anything. */
+export async function admitWithOfflineRecheck(q,policy,observe,claim,clock){
+  const deny=reason=>({admitted:false,reason});
+  try{
+    if(!exactRequest(q)||typeof observe!=="function"||typeof claim!=="function"||typeof clock!=="function")
+      return deny("malformed");
+    const request=Object.freeze({...q});
+    const trustedPolicy=Object.freeze({repositoryId:policy?.repositoryId,
+      requesterIds:Object.freeze([...(policy?.requesterIds??[])]),
+      approverIds:Object.freeze([...(policy?.approverIds??[])])});
+    if(!Array.isArray(policy?.requesterIds)||!Array.isArray(policy?.approverIds))return deny("policy");
+    const first=await observe(request);
+    const before=clock();
+    const verified=validateDeployEvidence(request,trustedPolicy,first,before);
+    if(!verified.admitted)return verified;
+    if(await claim({repositoryId:request.repositoryId,requestId:request.requestId,approvalId:verified.approvalId})!==true)return deny("replay");
+    // A failure after consumption is deliberately terminal: do not reuse the claim.
+    const second=await observe(request);
+    const after=clock();
+    if(!Number.isSafeInteger(after)||after<before)return deny("clock");
+    const rechecked=validateDeployEvidence(request,trustedPolicy,second,after);
+    if(!rechecked.admitted)return deny("post-claim-"+rechecked.reason);
+    if(rechecked.actorId!==verified.actorId||rechecked.approverId!==verified.approverId||
+       rechecked.approvalId!==verified.approvalId)return deny("post-claim-identity");
+    if(Object.keys(first).some(k=>["event","approval","release","protection"].includes(k)&&
+      second[k]?.observedAt<first[k]?.observedAt))return deny("post-claim-stale");
+    return {admitted:true,reason:"offline-rechecked-only"};
+  }catch{return deny("evidence-or-store-error");}
 }
 async function selfTest() {
   const now = 1_000_000;
@@ -340,9 +379,42 @@ async function releaseSelfTest(){
   return count;
 }
 
+
+async function recheckSelfTest(){
+  const now=1000000,q={version:1,requestId:"a".repeat(32),repositoryId:11,ref:"refs/heads/main",targetSha:"b".repeat(40),environment:"preview",expiresAt:now+30000};
+  const policy={repositoryId:11,requesterIds:[22,23],approverIds:[33,34]};
+  const base={event:{authenticated:true,type:"issue_comment.created",actorId:22,repositoryId:11,requestId:q.requestId,observedAt:now},
+    approval:{verified:true,revoked:false,intent:"deploy",approvalId:44,approverId:33,repositoryId:11,requestId:q.requestId,ref:q.ref,targetSha:q.targetSha,environment:q.environment,expiresAt:q.expiresAt,observedAt:now},
+    release:{verified:true,repositoryId:11,ref:q.ref,mainSha:q.targetSha,ciSha:q.targetSha,validationSha:q.targetSha,requiredCiPassed:true,secretDetectionPassed:true,acceptancePassed:true,observedAt:now},
+    protection:{verified:true,repositoryId:11,environment:q.environment,requiredReviewers:true,noBypass:true,selfReviewPrevented:true,observedAt:now}};
+  let count=0;
+  const check=(a,b)=>{if(a!==b)throw Error("post-claim fixture "+(count+1));count++;};
+  const run=async({patch={},firstPatch={},claimResult=true,after=now+1,throwSecond=false}={})=>{
+    let reads=0,claims=0,ticks=0;const order=[];
+    const out=await admitWithOfflineRecheck(q,policy,async(request)=>{
+      if(request.targetSha!==q.targetSha)throw Error("target");
+      order.push("read");reads++;
+      if(reads===2&&throwSecond)throw Error("read unavailable");
+      return Object.fromEntries(Object.entries(base).map(([k,v])=>[k,{...v,...(reads===1?firstPatch[k]:patch[k])}]));
+    },async(keys)=>{order.push("claim");claims++;if(keys.approvalId!==44)throw Error("claim identity");return claimResult;},()=>++ticks===1?now:after);
+    return {out,reads,claims,order:order.join(",")};
+  };
+  const good=await run();check(good.out.admitted,true);check(good.order,"read,claim,read");check(good.claims,1);
+  for(const [section,changes] of [["approval",{revoked:true}],["approval",{approvalId:45}],["approval",{approverId:34}],["event",{actorId:23}],["release",{mainSha:"c".repeat(40)}],["release",{requiredCiPassed:false}],["protection",{noBypass:false}],["protection",{observedAt:now-1}]]){
+    const result=await run({patch:{[section]:changes}});check(result.out.admitted,false);check(result.claims,1);
+  }
+  const expired=await run({after:q.expiresAt});check(expired.out.admitted,false);check(expired.claims,1);
+  check((await run({after:now-1})).out.admitted,false);
+  const denied=await run({firstPatch:{approval:{revoked:true}}});check(denied.out.admitted,false);check(denied.claims,0);
+  const duplicate=await run({claimResult:false});check(duplicate.out.admitted,false);check(duplicate.reads,1);
+  const lost=await run({throwSecond:true});check(lost.out.admitted,false);check(lost.claims,1);
+  return count;
+}
+
 if (process.argv.includes("--self-test")) {
   const count = await selfTest();
   const adapterCount = await adapterSelfTest();
   const releaseCount = await releaseSelfTest();
-  console.log(`[deploy-request-gateway] ${count + adapterCount + releaseCount} assertions PASS (offline fixtures only)`);
+  const recheckCount = await recheckSelfTest();
+  console.log(`[deploy-request-gateway] ${count + adapterCount + releaseCount + recheckCount} assertions PASS (offline fixtures only)`);
 }
