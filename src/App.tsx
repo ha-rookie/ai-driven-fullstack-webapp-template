@@ -18,6 +18,7 @@ import LocalizationReferencePanel, { createWorkhubReferenceLocalization } from "
 import ThemeReferencePanel, { WorkhubThemeSurface } from "./reference/workhub/ThemeReferencePanel";
 import DataTableReferencePanel from "./reference/workhub/DataTableReferencePanel";
 import { useUserPreferences } from "./frontend/preferences/context";
+import NotificationPreferencesPanel from "./reference/workhub/NotificationPreferencesPanel";
 import "./workhub.css";
 
 interface DemoPersona { readonly key: string; readonly userId: string; readonly displayName: string; readonly roleLabel: string; readonly homeHint: string; }
@@ -233,6 +234,9 @@ function TravelWorkspace() {
   }), [homeLocale, homePreferences.timezone]); const user = auth.user; const isAoi = user?.id === "workhub-demo-aoi"; const isRen = user?.id === "workhub-demo-ren"; const isMei = user?.id === "workhub-demo-mei"; const canReviewTravel = isRen || isMei; const canPublishAnnouncements = user?.id === "workhub-demo-sora"; const reference = user ? HOME_HINTS[user.id] : undefined;
   const [offices, setOffices] = useState<OfficeOption[]>([]); const [myWork, setMyWork] = useState<MyWorkEntry[]>([]); const [myWorkState, setMyWorkState] = useState<"loading" | "ready" | "error">("loading"); const [returnReasons, setReturnReasons] = useState<Record<string, string>>({}); const [myRequests, setMyRequests] = useState<UnifiedMyRequest[]>([]); const [journeyTravelId, setJourneyTravelId] = useState<string | null>(null); const [expenseSelection, setExpenseSelection] = useState<{ readonly id: string; readonly edit: boolean; readonly sequence: number } | null>(null); const [announcements, setAnnouncements] = useState<CompanyAnnouncement[]>([]); const [announcementLoad, setAnnouncementLoad] = useState<"loading" | "ready" | "error">("loading"); const [showAllAnnouncements, setShowAllAnnouncements] = useState(false); const [announcementTitle, setAnnouncementTitle] = useState(""); const [announcementBody, setAnnouncementBody] = useState(""); const [announcementImportance, setAnnouncementImportance] = useState<CompanyAnnouncement["importance"]>("normal"); const [announcementAudience, setAnnouncementAudience] = useState("all"); const [announcementDepartment, setAnnouncementDepartment] = useState("all"); const [announcementFrom, setAnnouncementFrom] = useState(""); const [announcementUntil, setAnnouncementUntil] = useState(""); const [myRequestsState, setMyRequestsState] = useState<"loading" | "ready" | "error">("loading"); const [notifications, setNotifications] = useState<NotificationRecord[]>([]); const [unreadCount, setUnreadCount] = useState(0); const [notificationState, setNotificationState] = useState<"loading" | "ready" | "error">("loading"); const [selectedRequest, setSelectedRequest] = useState<TravelRequestRecord | null>(null); const [selectedWorkflow, setSelectedWorkflow] = useState<WorkflowRecord | null>(null); const [reportStatus, setReportStatus] = useState<WorkhubTravelReportStatus | null>(null); const [returnComment, setReturnComment] = useState<string | null>(null); const [timeline, setTimeline] = useState<TimelineActivity[]>([]); const [destinationOfficeItemId, setDestinationOfficeItemId] = useState(""); const [startDate, setStartDate] = useState("2026-10-12"); const [endDate, setEndDate] = useState("2026-10-13"); const [purpose, setPurpose] = useState("東京での顧客打ち合わせ"); const [message, setMessage] = useState<string | null>(null); const [busy, setBusy] = useState(false); const [searchText, setSearchText] = useState(""); const [searchResults, setSearchResults] = useState<SearchResultRecord[]>([]); const [searching, setSearching] = useState(false);
   const [showNotificationCenter, setShowNotificationCenter] = useState(false);
+  const [showNotificationPreferences,setShowNotificationPreferences]=useState(false);
+  const notificationPreferencesButton=useRef<HTMLButtonElement>(null);
+  const closeNotificationPreferences=()=>{setShowNotificationPreferences(false);requestAnimationFrame(()=>notificationPreferencesButton.current?.focus());};
   const [showAskCecil, setShowAskCecil] = useState(false);
   const developerReferenceEnabled = isDeveloperReferenceEnvironment(window.location.hostname, import.meta.env.DEV);
   const [showDeveloperReference, setShowDeveloperReference] = useState(false);
@@ -689,7 +693,7 @@ function TravelWorkspace() {
   const homeNotifications = notifications.filter(notice => !isRepresentedInHomeWork(notice)).slice(0, 4);
   const homeSuppressedNotification = notifications.some(isRepresentedInHomeWork);
   const openNotificationCenter = () => { setNotificationFilter("all"); setShowNotificationCenter(true); };
-  const leaveNotificationCenter = () => { restoreNotificationBellFocus.current = true; setShowNotificationCenter(false); };
+  const leaveNotificationCenter = () => { restoreNotificationBellFocus.current = true; setShowNotificationPreferences(false); setShowNotificationCenter(false); };
   const homeWorkCount: number | null = canReviewTravel ? (myWorkState === "ready" ? myWork.length : null) : isAoi ? (myRequestsState === "ready" ? pendingMyRequests.length : null) : null;
   // Print the authoritative current request, not unsaved form fields.
   // This is a browser print/PDF-save view, NOT a historical approved artifact.
@@ -778,6 +782,8 @@ function TravelWorkspace() {
         <button type="button" className="workhub-secondary-button" onClick={leaveNotificationCenter}>ホームへ戻る</button>
       </div>
       <p>自分に関係する状態変化を確認できます。未読は対応が必要な仕事の件数ではありません。</p>
+      <button ref={notificationPreferencesButton} type="button" className="workhub-secondary-button" aria-expanded={showNotificationPreferences} aria-controls="workhub-notification-preferences" onClick={()=>setShowNotificationPreferences(true)}>{homeLocalization.t("notification.preference.open")}</button>
+      {showNotificationCenter&&showNotificationPreferences&&<NotificationPreferencesPanel onClose={closeNotificationPreferences}/>} 
       <div className="workhub-notification-center-controls" role="group" aria-label="通知の表示条件">
         <button type="button" className="workhub-secondary-button" aria-pressed={notificationFilter === "all"} onClick={() => setNotificationFilter("all")}>すべて</button>
         <button type="button" className="workhub-secondary-button" aria-pressed={notificationFilter === "unread"} onClick={() => setNotificationFilter("unread")}>未読のみ</button>
