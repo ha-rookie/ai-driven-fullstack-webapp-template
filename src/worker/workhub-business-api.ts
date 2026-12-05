@@ -21,6 +21,9 @@ import { D1WorkhubExpenseStore, WorkhubExpenseError } from "../reference/workhub
 import { WORKHUB_EXPENSE_EMPLOYEE_ID } from "../reference/workhub/expenses";
 import { handleWorkhubTableApi } from "./workhub-table-api";
 import { handleWorkhubPersonalizationApi } from "./workhub-personalization-api";
+import { D1NotificationPreferencesStore } from "./d1-notification-preferences-store";
+import { WORKHUB_NOTIFICATION_PREFERENCE_POLICY } from "../reference/workhub/notification-preferences";
+import { projectNotificationDeliveryDecisions, type NotificationDeliveryProjection } from "./notification-delivery-decision";
 import { projectWorkhubMyRequests } from "../reference/workhub/my-requests";
 import { WorkhubSecondaryJourneyService } from "../reference/workhub/secondary-journeys";
 import { WorkhubTravelDelegation } from "../reference/workhub/approval-delegation";
@@ -753,7 +756,22 @@ export const handleWorkhubBusinessApi = async (
     }
 
     if (request.method === "GET" && pathname === "/api/workhub/notifications") {
-      return json({ items: await services.notifications.list(principalId, { limit: 50 }) });
+      const items = await services.notifications.list(principalId, { limit: 50 });
+      // Keep domain records authoritative even if the secondary preference source fails.
+      let deliveryPreference: NotificationDeliveryProjection = { status: "unavailable" };
+      try {
+        if (await findScopeMembership(env.DB, principalId, WORKHUB_APP_SCOPE_ID)) {
+          deliveryPreference = await projectNotificationDeliveryDecisions({
+            scope: { userId: principalId, environment },
+            policy: WORKHUB_NOTIFICATION_PREFERENCE_POLICY,
+            store: new D1NotificationPreferencesStore(env.DB, WORKHUB_NOTIFICATION_PREFERENCE_POLICY),
+            records: items,
+          });
+        }
+      } catch {
+        // Do not confuse an unavailable decision with a user opting out.
+      }
+      return json({ items, deliveryPreference });
     }
     if (request.method === "GET" && pathname === "/api/workhub/notifications/unread-count") {
       return json({ unreadCount: await services.notifications.countUnread(principalId) });
