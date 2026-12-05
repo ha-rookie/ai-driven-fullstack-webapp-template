@@ -45,7 +45,7 @@ export default function DataTableReferencePanel(){
  const l10n=useMemo(()=>createWorkhubReferenceLocalization(prefs.resolved),[prefs.resolved.locale,prefs.resolved.timezone]);
  const t=l10n.t;
  const labels=useMemo(()=>Object.fromEntries(def.columns.map(col=>[col.key,l10n.t(col.labelKey)])),[l10n]);
- const editorLabels={...labels,startDate:t("table.editor_start")};
+ const editorLabels:Record<string,string>={...labels,startDate:t("table.editor_start")};
  const [pref,setPref]=useState<TablePreference>(()=>defaultTablePreference(def));
  const [views,setViews]=useState<readonly SavedViewListEntry[]>([]);
  const [initial]=useState(readInitial);
