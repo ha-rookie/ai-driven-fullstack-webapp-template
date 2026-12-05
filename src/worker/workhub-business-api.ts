@@ -20,6 +20,7 @@ import { D1WorkhubAnnouncementStore, WorkhubAnnouncementError, canPublishWorkhub
 import { D1WorkhubExpenseStore, WorkhubExpenseError } from "../reference/workhub/expenses";
 import { WORKHUB_EXPENSE_EMPLOYEE_ID } from "../reference/workhub/expenses";
 import { handleWorkhubTableApi } from "./workhub-table-api";
+import { handleWorkhubPersonalizationApi } from "./workhub-personalization-api";
 import { projectWorkhubMyRequests } from "../reference/workhub/my-requests";
 import { WorkhubSecondaryJourneyService } from "../reference/workhub/secondary-journeys";
 import { WorkhubTravelDelegation } from "../reference/workhub/approval-delegation";
@@ -294,6 +295,7 @@ export const handleWorkhubBusinessApi = async (
   const url = new URL(request.url);
   if (!url.pathname.startsWith("/api/workhub/")) return null;
   if (url.pathname.startsWith("/api/workhub/login") || url.pathname === "/api/workhub/csrf") return null;
+  if (url.pathname === "/api/workhub/personalization") return handleWorkhubPersonalizationApi(request, env);
 
   const rid = requestId(request);
   let environment: "local" | "test" | "preview" | "production";
