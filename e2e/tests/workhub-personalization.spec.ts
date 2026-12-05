@@ -10,7 +10,7 @@ const login=async(page:Page,persona=/Aoi Employee/u)=>{
 };
 test("#292 authenticated personalization keyboard, bounded requests, separate sessions and document recent",async({page,browser},info)=>{
  const requests:string[]=[];
- page.on("request",r=>{if(new URL(r.url()).pathname===endpoint)requests.push(r.method());});
+ page.on("request",r=>{const path=new URL(r.url()).pathname;if(path===endpoint)requests.push(r.method());else if(path==="/api/auth/csrf")requests.push("CSRF");});
  const started=Date.now();await login(page);const bootstrap=Date.now()-started;
  expect(requests.filter(x=>x==="GET").length).toBeGreaterThanOrEqual(1);
  expect(requests.filter(x=>x==="GET").length).toBeLessThanOrEqual(2);
@@ -28,10 +28,16 @@ test("#292 authenticated personalization keyboard, bounded requests, separate se
  await fav.focus();await fav.press("Space");
  await expect(fav).toHaveAttribute("aria-pressed","true");
  await expect(favorite.getByRole("link",{name:"出張申請",exact:true})).toBeVisible();
- expect(requests.slice(before)).toEqual(["POST","GET"]);
+ expect(requests.slice(before)).toEqual(["CSRF","POST","GET"]);
  const favoriteMs=Date.now()-start;
  await pin.click();await expect(pin).toHaveAttribute("aria-pressed","true");
  await expect(pins.getByRole("link",{name:"交通費・経費精算"})).toBeVisible();
+ const travelPin=launcher.getByRole("button",{name:"出張申請のホームピン留め",exact:true});
+ if(await travelPin.getAttribute("aria-pressed")==="true"){await travelPin.click();await expect(travelPin).toHaveAttribute("aria-pressed","false");}
+ await travelPin.click();await expect(travelPin).toHaveAttribute("aria-pressed","true");
+ const up=pins.getByRole("button",{name:"出張申請を上へ",exact:true});
+ await up.focus();await up.press("Enter");
+ await expect(pins.getByRole("link").first()).toHaveText("出張申請");
  const doc=page.getByRole("button",{name:"出張と経費精算の手順（デモ）を確認",exact:true});
  await doc.click();await expect(recent.getByRole("link",{name:"出張と経費精算の手順（デモ）"})).toBeVisible();
  const other=await browser.newContext({locale:"ja-JP",viewport:{width:390,height:844}});
@@ -47,7 +53,8 @@ test("#292 authenticated personalization keyboard, bounded requests, separate se
  await home.getByRole("button",{name:"ショートカットを再取得"}).click();await expect(fav).toBeEnabled();
  if(await fav.getAttribute("aria-pressed")==="true"){await fav.click();await expect(fav).toHaveAttribute("aria-pressed","false");}
  if(await pin.getAttribute("aria-pressed")==="true"){await pin.click();await expect(pin).toHaveAttribute("aria-pressed","false");}
- const evidence={project:info.project.name,bootstrapMs:bootstrap,favoriteMs,mutationRequests:["POST","GET"],separateContext:true};
+ if(await travelPin.getAttribute("aria-pressed")==="true"){await travelPin.click();await expect(travelPin).toHaveAttribute("aria-pressed","false");}
+ const evidence={project:info.project.name,bootstrapMs:bootstrap,favoriteMs,mutationRequests:["CSRF","POST","GET"],separateContext:true};
  console.log("#292_PERSONALIZATION_PERF "+JSON.stringify(evidence));await info.attach("personalization-performance",{body:JSON.stringify(evidence),contentType:"application/json"});
 });
 test("#292 UI rejects unavailable/denied snapshot and conflict reloads without retry",async({page})=>{

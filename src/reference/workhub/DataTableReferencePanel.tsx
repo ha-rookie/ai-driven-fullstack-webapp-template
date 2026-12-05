@@ -173,6 +173,7 @@ export default function DataTableReferencePanel(){
   }catch(e){setMessage(errorText(e,l10n,"table.delete_failed"))}
   finally{setBusy(false)}
  };
+ const selectedView=views.find(v=>v.id===selected&&!("needsMigration" in v));
  const apply=useCallback((id:string,source:readonly SavedViewListEntry[]=views)=>{
   setSelected(id);const candidate=source.find(v=>v.id===id);if(!candidate)return;
   if("needsMigration" in candidate){setMessage(t("table.migration_required"));return}
@@ -241,7 +242,7 @@ export default function DataTableReferencePanel(){
    {savedLoad==="error"&&<p role="alert">{t("table.saved_error")}</p>}
    <label>{t("table.saved_views")}<select aria-label={t("table.select_view")} value={selected} onChange={e=>apply(e.target.value)}>
     <option value="">{t("table.unselected")}</option>{views.map(v=><option key={v.id} value={v.id}>{"needsMigration" in v?t("table.migration_option",{id:v.id.slice(0,8)}):v.name}</option>)}</select></label>
-   {savedLoad==="ready"&&views.some(v=>v.id===selected&&!("needsMigration" in v))&&<PersonalizationControls target={{type:"saved_view",key:selected}} label={name}/>}
+   {savedLoad==="ready"&&selectedView&&!("needsMigration" in selectedView)&&<PersonalizationControls target={{type:"saved_view",key:selectedView.id}} label={selectedView.name}/>}
    <label>{t("table.view_name")}<input aria-label={t("table.view_name_control")} value={name} maxLength={80} onChange={e=>setName(e.target.value)}/></label>
    <div className="workhub-table-actions">
     <button type="button" disabled={busy||savedLoad!=="ready"} onClick={()=>void saveView()}>{t("table.create")}</button>

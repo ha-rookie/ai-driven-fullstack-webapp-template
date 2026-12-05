@@ -73,7 +73,7 @@ export function PersonalizationProvider({children}:{children:ReactNode}){
     const response=await fetch(endpoint,{method:"POST",credentials:"same-origin",cache:"no-store",signal:controller.signal,headers:{"content-type":"application/json","x-csrf-token":body.csrfToken},body:JSON.stringify(cmd)});
     if(controller.signal.aborted||!mounted.current)return;
     if(response.status===401)window.dispatchEvent(new Event("workhub:session-check"));
-    if(response.status===409){setMessage("状態が変更されたか上限に達しました。再取得しました。");await read(true);}
+    if(response.status===409){setMessage("状態が変更されたか上限に達しました。最新状態を確認してください。");await read(true);}
     else if(!response.ok){setSnapshot(null);setState("error");setMessage("操作を確認できません。再取得してください。");}
     else{const result=await response.json() as {ok?:unknown};if(result.ok!==true)throw Error("invalid mutation");await read(true);}
    }catch{if(!controller.signal.aborted&&mounted.current){setSnapshot(null);setState("error");setMessage("操作結果を確認できません。再取得してください。");}}
@@ -114,7 +114,7 @@ export function PersonalizationHome(){
  const p=usePersonalization();
  const items=p.snapshot?.items??[];
  const groups=[{kind:"favorite",heading:"お気に入り"},{kind:"pinned",heading:"ホームのピン留め"},{kind:"recent",heading:"最近使った項目"}] as const;
- const pins=items.filter(i=>i.kind==="pinned"&&i.placement==="home").sort((a,b)=>a.displayOrder-b.displayOrder);
+ const pins=items.filter((i):i is Extract<ResolvedPersonalizationItem,{kind:"pinned"}>=>i.kind==="pinned"&&i.placement==="home").sort((a,b)=>a.displayOrder-b.displayOrder);
  const move=(index:number,step:number)=>{
   if(!p.snapshot)return;const targets=pins.map(i=>i.target),to=index+step;
   if(to<0||to>=targets.length)return;[targets[index],targets[to]]=[targets[to],targets[index]];
