@@ -28,6 +28,7 @@ test("#292 authenticated personalization keyboard, bounded requests, separate se
  await fav.focus();await fav.press("Space");
  await expect(fav).toHaveAttribute("aria-pressed","true");
  await expect(favorite.getByRole("link",{name:"出張申請",exact:true})).toBeVisible();
+ await expect(fav).toBeEnabled();
  expect(requests.slice(before)).toEqual(["CSRF","POST","GET"]);
  const favoriteMs=Date.now()-start;
  const viewFilter=launcher.getByRole("combobox",{name:"表示対象"});
@@ -45,12 +46,21 @@ test("#292 authenticated personalization keyboard, bounded requests, separate se
  const up=pins.getByRole("button",{name:"出張申請を上へ",exact:true});
  await up.focus();await up.press("Enter");
  await expect(pins.getByRole("link").first()).toHaveText("出張申請");
+ await expect(fav).toBeEnabled();
+ // A pre-existing Recent item is not evidence that this open action completed.
+ const beforeOpen=requests.length;
+ const posted=page.waitForResponse(r=>new URL(r.url()).pathname===endpoint&&r.request().method()==="POST"&&r.request().postDataJSON()?.action==="recent_record");
+ const reloaded=page.waitForResponse(r=>new URL(r.url()).pathname===endpoint&&r.request().method()==="GET");
  await launcher.getByRole("link",{name:"文書・ナレッジを開く",exact:true}).click();
+ expect((await posted).ok()).toBe(true);expect((await reloaded).ok()).toBe(true);
  await expect(recent.getByRole("link",{name:"文書・ナレッジ",exact:true})).toBeVisible();
+ await expect(fav).toBeEnabled();
+ expect(requests.slice(beforeOpen)).toEqual(["CSRF","POST","GET"]);
  const beforeRecentFilter=requests.length;
  await viewFilter.selectOption("recent");
  await expect(launcher.getByRole("link",{name:"文書・ナレッジを開く",exact:true})).toBeVisible();
  await viewFilter.selectOption("all");
+ await expect(fav).toBeEnabled();
  expect(requests.length).toBe(beforeRecentFilter);
  const doc=page.getByRole("button",{name:"出張と経費精算の手順（デモ）を確認",exact:true});
  await doc.click();await expect(recent.getByRole("link",{name:"出張と経費精算の手順（デモ）"})).toBeVisible();

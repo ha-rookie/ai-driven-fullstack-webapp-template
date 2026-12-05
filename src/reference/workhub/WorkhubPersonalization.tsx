@@ -55,10 +55,19 @@ export function PersonalizationProvider({children}:{children:ReactNode}){
  },[]);
  useEffect(()=>{
   mounted.current=true;void read();
-  const refresh=()=>{if(document.visibilityState==="visible")void read();};
+  // A paired visibilitychange/focus return is one refresh, not two. A focus
+  // notification without a preceding departure must not create extra reads.
+  let away=document.visibilityState!=="visible"||!document.hasFocus();
+  const depart=()=>{away=true;};
+  const refresh=()=>{
+   if(document.visibilityState!=="visible"){away=true;return;}
+   if(!document.hasFocus()||!away)return;
+   away=false;void read();
+  };
+  window.addEventListener("blur",depart);
   window.addEventListener("focus",refresh);document.addEventListener("visibilitychange",refresh);
   return()=>{mounted.current=false;current.current?.abort();current.current=null;mutation.current?.abort();mutation.current=null;
-   window.removeEventListener("focus",refresh);document.removeEventListener("visibilitychange",refresh);};
+   window.removeEventListener("blur",depart);window.removeEventListener("focus",refresh);document.removeEventListener("visibilitychange",refresh);};
  },[read]);
  const mutate=useCallback((cmd:Command)=>{
   if(!mounted.current||mutation.current||current.current)return;
