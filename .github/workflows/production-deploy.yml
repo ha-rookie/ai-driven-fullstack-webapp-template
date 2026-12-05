@@ -123,7 +123,7 @@ jobs:
           node -e 'const fs=require("fs"); fs.writeFileSync("evidence/production-deploy.json", JSON.stringify({targetSha:process.argv[1], workflowRunId:process.argv[2], environment:"production", status:"deployed"}, null, 2)+"\n")' "$TARGET_SHA" "$GITHUB_RUN_ID"
 
       - name: Upload deploy evidence
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: production-deploy-evidence-${{ inputs.target_sha }}
           path: evidence/production-deploy.json
