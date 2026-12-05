@@ -55,6 +55,7 @@ Worker HTTP Boundary / Composition
 | `OPERATION_MODE.md` | environment別の運用状態Store、version付き更新、取得不能時のfail-safe契約 |
 | `FRONTEND_SHELL_SAFETY.md` | Operation Mode表示、Permission Guard、Error BoundaryのFrontend安全境界 |
 | `DATA_DESIGN.md` | D1 binding、migration、schema、Local / Preview / Production境界 |
+| `PERSONALIZATION_DESIGN.md` | Favorites / Pinned / Recent、現在の認可を再評価する共通境界 |
 | `DATA_LIFECYCLE_BACKUP.md` | 長期Backup、retention/deletion、private storage、Backup Evidence、restore rehearsal境界 |
 | `OBJECT_STORAGE.md` | 添付PDF・画像等のprivate binary storage、generated object ID、R2 Reference Adapter、lifecycle / orphan境界 |
 | `AUTH_DESIGN.md` | Provider-independent identityとapplication session |
