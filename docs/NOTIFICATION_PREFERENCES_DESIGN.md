@@ -30,3 +30,11 @@ Baseline immediate/disabled only. Registry flags reserve extension points, not e
 - Phase3: authenticated owner API, Session/CSRF/Operation Mode, safe errors, policy decision adapter with existing notification sources; no actual email.
 - Phase4: settings UI, i18n/theme/accessibility, cross-context persistence, local optional vs mandatory scenario and request budget.
 - Original 15 Validation + 11 Completion conditions remain authoritative. #850/#851/#828 separate; no scope expansion.
+
+## Phase 2 durable adapter
+
+Migration 0041 creates a separate owner/environment record with FK cascade, schemaVersion 1, safe positive integer version, bounded JSON objects (16,384 characters each), and canonical UTC timestamp validated at the adapter. No notification, email address, delivery attempt, or timezone data is copied.
+
+The adapter binds a validated immutable trusted project policy at construction; update rejects policy mismatch. Read returns null only for a missing row, validates returned owner/environment and full schema, rejects malformed/unknown stored values rather than silently using defaults. Validation exceptions do not include stored content. Before asynchronous IO, snapshot scope, version, patch and policy. Plan against the current row, then use a single INSERT ON CONFLICT DO NOTHING (expectedVersion zero) or UPDATE WHERE owner/environment/version/schemaVersion match. Only success and exactly one affected row return the planned record, with no second read that could mix versions. Zero affected rows is conflict, any other result or dependency failure is unavailable; no automatic retry. A trigger abort leaves all fields unchanged. No lost-update or write success claim on an ambiguous result. Caller must re-fetch before a new attempt. Clock regression fails closed.
+
+SQLite fixture tests and actual isolated local workerd D1 test cover concurrent creates/updates, owner/environment separation, stale versions, inheritance and sibling preservation, corrupt stored values, mandatory-off rejection, FK and atomic failure. Actual Local D1 script runs in existing validate:local:core and validate:local with persist:false and remoteBindings:false. Migration declaration remote-approval-required is not execution approval. No remote binding, deployment, scheduler, delivery, API or UI in this slice.
