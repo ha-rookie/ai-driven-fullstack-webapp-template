@@ -16,7 +16,15 @@ test("#289 locale preview changes only the reference UI, keeping auth, route, di
   const purpose = page.getByRole("textbox", { name: "目的", exact: true });
   await expect(purpose).toBeVisible();
   await purpose.fill("draft-must-survive-i18n-switch");
+  const table = page.locator("#workhub-data-table");
+  await expect(table.getByRole("heading", { name: "出張申請テーブル（本人専用）" })).toBeVisible();
+  await expect(table.getByRole("combobox", { name: "出張テーブル表示密度" })).toBeEnabled();
+  await expect(table.getByText("一覧を読み込んでいます…", { exact: true })).toHaveCount(0);
   const originalUrl = page.url();
+  let tableRequests = 0;
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === "/api/workhub/table/travel") tableRequests += 1;
+  });
   let preferenceRequests = 0;
   page.on("request", request => {
     if (new URL(request.url()).pathname === "/api/me/preferences") preferenceRequests += 1;
@@ -27,6 +35,10 @@ test("#289 locale preview changes only the reference UI, keeping auth, route, di
   await expect(panel.getByRole("heading", { name: "Localization example" })).toBeVisible();
   await expect(panel.getByRole("combobox", { name: "Display language" })).toBeVisible();
   await expect(panel.getByText("English display")).toBeVisible();
+  await expect(table).toHaveAttribute("lang", "en-US");
+  await expect(table.getByRole("heading", { name: "Travel request table (personal)" })).toBeVisible();
+  await expect(table.getByRole("combobox", { name: "Travel table status" })).toBeVisible();
+  await expect(table.getByRole("combobox", { name: "Travel table sort" })).toBeVisible();
   await expect(purpose).toHaveValue("draft-must-survive-i18n-switch");
   await expect(page.getByRole("heading", { name: "おはようございます、Aoi Employeeさん" })).toBeVisible();
   await expect(page.locator(".workhub-home-hero-copy")).toHaveAttribute("lang", "ja-JP");
@@ -41,6 +53,9 @@ test("#289 locale preview changes only the reference UI, keeping auth, route, di
   await expect(page.getByRole("heading", { name: "おはようございます、Aoi Employeeさん" })).toBeVisible();
   await expect(purpose).toHaveValue("draft-must-survive-i18n-switch");
   expect(page.url()).toBe(originalUrl);
+  await expect(table).toHaveAttribute("lang", "ja-JP");
+  await expect(table.getByRole("heading", { name: "出張申請テーブル（本人専用）" })).toBeVisible();
+  expect(tableRequests).toBe(0);
   expect(preferenceRequests).toBe(0);
 });
 
