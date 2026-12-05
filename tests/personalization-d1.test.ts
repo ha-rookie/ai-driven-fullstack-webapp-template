@@ -47,7 +47,14 @@ test("#292 D1 favorites concurrent cap, duplicate, owner/environment isolation a
     assert.equal(await prod.addFavorite(target("x")),"added");
     assert.equal(await a.removeFavorite(target("x")),true);assert.equal(await a.removeFavorite(target("x")),false);
     assert.equal(await a.addFavorite(target("z")),"added");
+    await a.pin("home",target("z"),0);
+    await a.recordRecent(target("z"));
+    await prod.pin("home",target("x"),0);
+    await prod.recordRecent(target("x"));
+    assert.deepEqual(await b.listRecords(),[]);
     f.sqlite.prepare("DELETE FROM users WHERE id=?").run("a");
+    assert.equal((await a.getPinned("home")).version,0);
+    assert.equal((await prod.getPinned("home")).version,0);
     assert.equal((await a.listRecords()).length,0);assert.equal((await prod.listRecords()).length,0);
   }finally{f.sqlite.close();}
 });

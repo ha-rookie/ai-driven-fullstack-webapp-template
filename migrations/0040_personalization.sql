@@ -1,4 +1,4 @@
--- #292 Personalization. Local-first; remote migration requires its own gate.
+-- #292 Personalization. Local-first. Remote migration requires its own gate.
 PRAGMA foreign_keys = ON;
 CREATE TABLE personalization_favorites (
   environment TEXT NOT NULL CHECK(environment IN ('local','test','preview','production')),
