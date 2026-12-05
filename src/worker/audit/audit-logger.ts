@@ -3,6 +3,7 @@ import { systemClock } from "../../shared/runtime";
 import { isRuntimeEnvironment } from "../../shared/runtime";
 import { isOperationMode, isSafeOperationMetadata } from "../../domain/operation-mode";
 import type {
+  AuditActorIdentity,
   AuditEvent,
   AuditLogger,
   StructuredAuditRecord,
@@ -28,6 +29,21 @@ export const toStructuredAuditRecord = (
 
   if (event.actorId !== undefined) {
     Object.assign(record, { actorId: event.actorId });
+  }
+  const identity = event.actorIdentity;
+  const validId = (value: unknown): value is string =>
+    typeof value === "string" && /^[A-Za-z0-9._:-]{1,128}$/u.test(value);
+  if (identity && validId(identity.actorId) && identity.actorId === event.actorId) {
+    let projection: AuditActorIdentity | undefined;
+    if (identity.actorType === "human" || identity.actorType === "service") {
+      projection = { actorType: identity.actorType, actorId: identity.actorId };
+    } else if (identity.actorType === "agent" && validId(identity.agentInstanceId) &&
+      validId(identity.clientId) && validId(identity.delegatedUserId)) {
+      projection = { actorType: "agent", actorId: identity.actorId,
+        agentInstanceId: identity.agentInstanceId, clientId: identity.clientId,
+        delegatedUserId: identity.delegatedUserId };
+    }
+    if (projection) Object.assign(record, { actorIdentity: projection });
   }
   if (event.scopeId !== undefined) {
     Object.assign(record, { scopeId: event.scopeId });

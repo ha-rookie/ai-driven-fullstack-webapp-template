@@ -148,3 +148,40 @@ The baseline does not include:
 - product-specific resource types
 
 Those capabilities should be added only when a real application requires them.
+
+
+## Agent Identity and Authorization (#278 Phase 1)
+
+The provider-neutral server boundary `authorizeActorAction` extends (does not replace)
+the existing role/scope policy. A registered server adapter supplies the authenticated
+actor, current registration / consent / credential / revocation state, current
+membership and resource-specific access, and project egress policy. It must read
+current state for every operation, including every candidate returned from a search
+index. No request argument or unverified claim can establish actor identity.
+
+- Human: current user identity, membership and resource policy.
+- Agent: agent identity, instance, registered client and delegated user are distinct.
+  Only delegated agents are admitted by this slice. Intersect current user resource
+  access, registered client grant, agent/tool grant and project egress grant.
+- Service: independent registered service role, exact service grant, egress and
+  resource-specific access; separate service policy. Admin is denied.
+- Grants are exact scope/tool/action/mode tuples; read is not write or admin.
+  Admin additionally requires a separate explicit current user admin role policy.
+  A successful authorization is not a durable permission, credential or approval.
+
+The only untrusted tool input at this boundary is `scopeId` and `resourceId`
+(bounded opaque identifiers); the registered action and dependencies are trusted
+server composition, not passed from a client. Resource scope comes from the
+authoritative resource, not a search index or UI. Missing/disabled/revoked/expired
+context, consent withdrawal and scope shrink deny; source failures propagate as
+operational failures. Decisions carry bounded actor metadata to the existing Audit
+event and allowlisted structured/durable JSON, without tokens, headers or payload.
+The existing best-effort authorization audit contract is unchanged. Mutation audit,
+operation mode, approval and concurrency remain separate mandatory boundaries as
+applicable; this decision does not execute a tool or change data.
+
+Phase 1 has no registered live credentials, token verifier, persistent identity
+store, actual MCP transport, user-facing endpoint, or modification of the existing
+search consumer. Its synthetic adapter tests are not evidence of real IdP/Host
+compatibility, end-to-end revocation or stale-index integration. Those require
+separate in-scope integration and evidence. No Remote D1, deployments or delivery.

@@ -12,11 +12,18 @@ export interface RequestContext {
   readonly path: string;
 }
 
+export type AuditActorIdentity =
+  | { readonly actorType: "human"; readonly actorId: string }
+  | { readonly actorType: "service"; readonly actorId: string }
+  | { readonly actorType: "agent"; readonly actorId: string; readonly agentInstanceId: string;
+      readonly clientId: string; readonly delegatedUserId: string };
+
 export interface AuditEvent extends RequestContext {
   readonly category: AuditCategory;
   readonly action: string;
   readonly outcome: AuditOutcome;
   readonly actorId?: string | null;
+  readonly actorIdentity?: AuditActorIdentity;
   readonly scopeId?: string | null;
   readonly resourceType?: string;
   readonly resourceId?: string | null;
