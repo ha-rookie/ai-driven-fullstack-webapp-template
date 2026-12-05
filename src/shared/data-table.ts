@@ -32,8 +32,8 @@ export const travelTableDefinition: DataTableDefinition = {
   columns: [
     { key: "purpose", labelKey: "table.purpose", visibleByDefault: true, width: 240, minWidth: 120 },
     { key: "status", labelKey: "table.status", visibleByDefault: true, filterable: true, width: 130 },
-    { key: "startDate", labelKey: "table.startDate", visibleByDefault: true, width: 125 },
-    { key: "updatedAt", labelKey: "table.updatedAt", visibleByDefault: true, sortable: true, width: 160 },
+    { key: "startDate", labelKey: "table.start_date", visibleByDefault: true, width: 125 },
+    { key: "updatedAt", labelKey: "table.updated_at", visibleByDefault: true, sortable: true, width: 160 },
     { key: "id", labelKey: "table.id", visibleByDefault: false, sortable: true, width: 160 },
   ],
   supportedSorts: ["updatedAt", "id"],
@@ -112,6 +112,8 @@ export const validateSavedView = (d: DataTableDefinition, value: unknown): Saved
     isDefault:value.isDefault as boolean,version:value.version as number,
   };
 };
+/** A persisted obsolete view exposes no old filters, columns, or user-defined label. */
+export type SavedViewListEntry = SavedView | {id:string;version:number;needsMigration:true};
 /** Schema changes/removed fields fail visibly: never silently reassign meanings. */
 export const resolveSavedView = (d:DataTableDefinition, v:unknown) => {
   try { return {view:validateSavedView(d,v),needsMigration:false as const}; }

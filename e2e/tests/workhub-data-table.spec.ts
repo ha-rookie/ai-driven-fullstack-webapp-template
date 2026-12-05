@@ -1,4 +1,5 @@
 import {expect,test} from "@playwright/test";
+test.use({locale:"ja-JP"});
 test("#291 personal travel Saved View survives separate browser context and rejects other roles",async({browser,page})=>{
  await page.goto("/");
  await page.getByRole("button",{name:"デモユーザを選ぶ"}).click();
@@ -23,7 +24,7 @@ test("#291 personal travel Saved View survives separate browser context and reje
  });
  expect(persisted.status).toBe(200);
  expect(persisted.views.find(v=>v.name==="Aoi-#291-cross-device")?.density).toBe("compact");
- const second=await browser.newContext({viewport:{width:390,height:844}});
+ const second=await browser.newContext({locale:"ja-JP",viewport:{width:390,height:844}});
  try{
   const other=await second.newPage();
   await other.goto("/");

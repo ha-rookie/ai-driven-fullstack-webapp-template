@@ -18,7 +18,7 @@ test("General Affairs publishes a company announcement; employees read but canno
   expect((await page.request.get("/api/workhub/announcements")).status()).toBe(401);
   await login(page, "sora");
   const section = page.locator("#workhub-announcements");
-  await expect(section.getByRole("heading", { name: "社内お知らせ" })).toBeVisible();
+  await expect(section.getByRole("heading", { name: "社内お知らせ", exact: true })).toBeVisible();
   await section.getByLabel("お知らせの件名").fill(title);
   await section.getByLabel("お知らせの本文").fill(body);
   await section.getByRole("button", { name: "お知らせを公開", exact: true }).click();
