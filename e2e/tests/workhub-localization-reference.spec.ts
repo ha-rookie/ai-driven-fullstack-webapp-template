@@ -38,7 +38,7 @@ test("#289 locale preview changes only the reference UI, keeping auth, route, di
   await expect(table).toHaveAttribute("lang", "en-US");
   await expect(table.getByRole("heading", { name: "Travel request table (personal)" })).toBeVisible();
   await expect(table.getByRole("combobox", { name: "Travel table status" })).toBeVisible();
-  await expect(table.getByRole("combobox", { name: "Travel table sort" })).toBeVisible();
+  await expect(table.getByRole("combobox", { name: "Travel table sort", exact: true })).toBeVisible();
   await expect(purpose).toHaveValue("draft-must-survive-i18n-switch");
   await expect(page.getByRole("heading", { name: "おはようございます、Aoi Employeeさん" })).toBeVisible();
   await expect(page.locator(".workhub-home-hero-copy")).toHaveAttribute("lang", "ja-JP");
