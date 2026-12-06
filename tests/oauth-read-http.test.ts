@@ -203,7 +203,6 @@ function sdkHost(f:Fixture){
     redirectToAuthorization:url=>{redirect=url;},
     saveCodeVerifier:value=>{v=value;},codeVerifier:()=>v,
     saveDiscoveryState:value=>{discovery=value;},discoveryState:()=>discovery,
-    sdkLogger:{},
   };
   const client=new AgentOAuthClient(resourceUrl,provider,async(input,init)=>{
     const request=new Request(input,init);
