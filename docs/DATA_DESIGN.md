@@ -236,3 +236,5 @@ Migration 0040 creates owner/environment scoped Favorites, Pinned placement aggr
 ## Agent approval persistence (#279)
 
 Migration 0043 adds environment-scoped immutable proposal snapshots, workflow binding, revision/state CAS and terminal execution claims. See AUTHORIZATION_DESIGN.md. Local-first; remote application remains separately gated.
+
+Migration 0044 adds immutable environment-scoped Agent Task metadata, unique task/run/submission/approval references and CAS gates. Execution state remains in existing async_job_runs; proposal contents remain in agent_approval_proposals. See [AGENT_TASK_LIFECYCLE.md](AGENT_TASK_LIFECYCLE.md). Local/test composition only; no remote migration authorized.
