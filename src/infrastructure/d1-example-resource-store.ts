@@ -157,10 +157,28 @@ export const renameExampleResource = async (
     expectedVersion: number;
     changedAt: string;
     actorId: string;
+    /** Internal opt-in Agent approval guard; never construct from HTTP body. */
+    approval?: { environment:string;proposalId:string;scopeId:string;idempotencyKey:string;
+      fingerprint:string;action:string;now:number };
   },
 ): Promise<IntegrityMutationResult> => {
   const actorId = normalizeActorId(input.actorId);
   const nextVersion = input.expectedVersion + 1;
+  const a=input.approval;
+  const guard=a?`
+    AND EXISTS(SELECT 1 FROM example_resource_scope_bindings b
+      WHERE b.resource_id=example_resources.id AND b.scope_id=?)
+    AND EXISTS(SELECT 1 FROM operation_modes m WHERE m.environment=? AND m.mode='normal')
+    AND EXISTS(SELECT 1 FROM agent_approval_proposals p
+      WHERE p.environment=? AND p.id=? AND p.state='executing' AND p.decided_by=p.approver_id
+        AND p.scope_id=? AND p.resource_id=example_resources.id AND p.requester_id=?
+        AND p.action=? AND p.tool_id='example_resource.rename' AND p.target_version=example_resources.version
+        AND p.expires_at>? AND json_extract(p.params_json,'$.name')=?)
+    AND EXISTS(SELECT 1 FROM idempotency_records k
+      WHERE k.idempotency_key=? AND k.actor_id=? AND k.scope_id=? AND k.action=?
+        AND k.fingerprint=? AND k.state='in_progress')`:"";
+  const guardArgs=a?[a.scopeId,a.environment,a.environment,a.proposalId,a.scopeId,actorId,
+    a.action,a.now,input.name,a.idempotencyKey,actorId,a.scopeId,a.action,a.fingerprint]:[];
 
   const [updateResult, changeResult] = await db.batch([
     db
@@ -170,9 +188,9 @@ export const renameExampleResource = async (
           WHERE id = ?
             AND version = ?
             AND deleted_at IS NULL
-            AND status <> 'finalized'`,
+            AND status <> 'finalized'${guard}`,
       )
-      .bind(input.name, input.changedAt, actorId, input.id, input.expectedVersion),
+      .bind(input.name, input.changedAt, actorId, input.id, input.expectedVersion,...guardArgs),
     db
       .prepare(
         `INSERT INTO example_resource_changes(
@@ -182,7 +200,7 @@ export const renameExampleResource = async (
            FROM example_resources
           WHERE id = ?
             AND version = ?
-            AND deleted_at IS NULL
+            AND deleted_at IS NULL${a?" AND changes()=1":""}
             AND NOT EXISTS (
               SELECT 1
                 FROM example_resource_changes
