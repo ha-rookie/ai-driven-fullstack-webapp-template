@@ -12,6 +12,15 @@ export function validApprovedRenameParams(value:unknown):value is {name:string}{
 }
 const hash=async(value:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
   new TextEncoder().encode(value)))).map(b=>b.toString(16).padStart(2,"0")).join("");
+/** Reuse the exact execution identity for measurement-only reconciliation.
+ * This helper does not claim, mutate or replay the approved action. */
+export async function approvedRenameExecutionIdentity(p:Readonly<AgentProposalSnapshot>){
+  const key="agent-approval:"+await hash(JSON.stringify([p.environment,"agent-approval:"+p.id]));
+  const fingerprint=await hash(JSON.stringify([p.environment,p.id,p.scopeId,p.resourceId,
+    p.agent.actorId,p.agent.agentInstanceId,p.agent.clientId,p.requesterId,p.approverId,
+    p.toolId,p.action,p.policyVersion,p.targetVersion,p.paramsJson,p.reason,p.expiresAt]));
+  return {key,actorId:p.requesterId,scopeId:p.scopeId,action:p.action,fingerprint};
+}
 /** Opt-in neutral example, not mounted as a route. Shared existing business CAS
  * and idempotency storage. Do not expose this callback directly to a client. */
 export function createApprovedRenameAdapter(db:D1Database,now:()=>number,enforceAiStop=false){
@@ -25,11 +34,8 @@ export function createApprovedRenameAdapter(db:D1Database,now:()=>number,enforce
         throw new Error("invalid_approved_rename");
       const params:unknown=JSON.parse(p.paramsJson);
       if(!validApprovedRenameParams(params))throw new Error("invalid_approved_rename");
-      const key="agent-approval:"+await hash(JSON.stringify([p.environment,executionKey]));
-      const fingerprint=await hash(JSON.stringify([p.environment,p.id,p.scopeId,p.resourceId,
-        p.agent.actorId,p.agent.agentInstanceId,p.agent.clientId,p.requesterId,p.approverId,
-        p.toolId,p.action,p.policyVersion,p.targetVersion,p.paramsJson,p.reason,p.expiresAt]));
-      const identity={key,actorId:p.requesterId,scopeId:p.scopeId,action:p.action,fingerprint};
+      const identity=await approvedRenameExecutionIdentity(p);
+      const {key,fingerprint}=identity;
       const at=now();
       if(!Number.isSafeInteger(at)||at<0||at>=p.expiresAt)throw new Error("approval_expired");
       const created=await createIdempotencyRecord(db,{...identity,createdAt:new Date(at).toISOString(),
