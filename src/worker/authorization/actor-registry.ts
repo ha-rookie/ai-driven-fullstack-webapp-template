@@ -31,7 +31,7 @@ const isId = (value: unknown): value is string =>
 const isStatus = (value: unknown): value is ActorStatus =>
   value === "active" || value === "disabled" || value === "revoked";
 
-function decodeGrants(raw: string): readonly ActorGrant[] | null {
+export function decodeAgentGrants(raw: string): readonly ActorGrant[] | null {
   if (typeof raw !== "string" || raw.length > 32768) return null;
   let decoded: unknown;
   try { decoded = JSON.parse(raw); } catch { return null; }
@@ -82,9 +82,9 @@ export class D1AgentRegistry {
         ![row.agentStatus,row.connectionStatus,row.clientStatus,row.userStatus].every(isStatus) ||
         !Number.isSafeInteger(row.expiresAt) || ![0,1].includes(row.consent) ||
         !["active","revoked"].includes(row.credentialStatus)) return null;
-    const client = decodeGrants(row.clientGrants);
-    const agent = decodeGrants(row.agentGrants);
-    const credential = decodeGrants(row.credentialGrants);
+    const client = decodeAgentGrants(row.clientGrants);
+    const agent = decodeAgentGrants(row.agentGrants);
+    const credential = decodeAgentGrants(row.credentialGrants);
     if (!client || !agent || !credential) return null;
     return {
       connectionId: row.connectionId,
@@ -124,7 +124,7 @@ export class D1AgentRegistry {
         ![row.agentId,row.instanceId].every(isId) ||
         ![row.agentStatus,row.connectionStatus,row.clientStatus,row.userStatus].every(isStatus) ||
         ![0,1].includes(row.consent)) return null;
-    const client = decodeGrants(row.clientGrants), agent = decodeGrants(row.agentGrants);
+    const client = decodeAgentGrants(row.clientGrants), agent = decodeAgentGrants(row.agentGrants);
     if (!client || !agent) return null;
     return {connectionId:row.connectionId,actor:{
       type:"agent",agentId:row.agentId,instanceId:row.instanceId,

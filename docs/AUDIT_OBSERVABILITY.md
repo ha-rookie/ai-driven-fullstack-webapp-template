@@ -299,3 +299,31 @@ This slice does not yet wire the configured AI provider adapter, registry
 lifecycle changes or bounded AI search/export; those are subsequent work.
 Retention and environment separation follow #44, admin/export rights
 #41/#282/#412 and project policy/legal/contract requirements.
+
+## AI Audit runtime integration (#280 Phase 2)
+
+The existing configured provider factory supports opt-in, trusted Agent audit
+context. A server-issued logical run ID connects a required start record and
+a terminal result, including configured provider/model aliases, task and
+optional approval reference, normalized error and bounded elapsed duration.
+Existing same-provider retry behavior remains inside the logical invocation.
+Start persistence failure prevents invocation; result audit failure reports
+result_unconfirmed without provider retry. No claim of provider cancellation,
+exactly-once or billing reconciliation; no raw prompt/output/provider errors.
+The caller supplies authenticated, authorized context, not client claims.
+No external provider call is enabled by this reference.
+
+The local/test Client lifecycle service uses existing registry tables and the
+same required durable Audit row in a D1 batch. A trusted human resolver,
+explicit environment-wide project management scope, current system_admin,
+active user and normal operation mode are required. Grant replacement and
+terminal revocation compare the observed active status and exact stored
+grant JSON; no revision column or ABA guarantee is introduced. No credential
+issuance, scope-specific administration, public management route, or remote
+mutation. #282 owns management UI. Client ID is the audit resource reference;
+human actor/time are standard audit fields; no grants or token hashes logged.
+The existing local approval API persists Agent guard outcomes and anonymous
+credential denials, in addition to approval decisions. Unknown credentials
+do not imply a known actor. Persistence failure returns unavailable; never
+claim business rollback for separately committed approval execution. #273
+actual MCP/OAuth host integration remains separate. Search/export next.

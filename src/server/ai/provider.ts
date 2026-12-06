@@ -1,3 +1,8 @@
+import { projectAiAuditTrace, isAiAuditErrorCategory } from "../../worker/audit/ai-trace";
+import type { AiAuditTrace } from "../../worker/audit/ai-trace";
+import type { AuditActorIdentity, RequestContext } from "../../worker/audit/types";
+import type { DurableAuditSink } from "../../worker/audit/durable-audit-store";
+
 /**
  * Optional server-side AI boundary. Provider SDKs and credentials belong only
  * in trusted adapters; no implicit provider or cross-provider fallback.
@@ -77,6 +82,62 @@ async function withTimeout<T>(operation: () => Promise<T>, timeoutMs: number): P
   }
 }
 
+/** Trusted server composition after Agent authorization. Never construct this
+ * context from AI input, HTTP headers, or provider payloads. Model/provider IDs
+ * are registered audit aliases, not credentials or raw provider metadata. */
+export interface AIProviderAuditContext {
+  readonly sink: DurableAuditSink;
+  readonly request: RequestContext;
+  readonly actor: Extract<AuditActorIdentity,{actorType:"agent"}>;
+  readonly scopeId: string;
+  readonly resourceId: string;
+  readonly trace: Pick<AiAuditTrace,"toolId"|"operation"|"risk"|"providerId"|"modelId"|"taskId"|"approvalId"|"approverId">;
+  readonly now?: ()=>number;
+  readonly generateRunId?: ()=>string;
+}
+/** A result audit failure is NOT a provider failure; do not retry the operation. */
+export class AIProviderAuditError extends Error {
+  constructor(readonly phase:"before_invocation"|"result_unconfirmed"){
+    super("AI provider audit "+phase);this.name="AIProviderAuditError";
+  }
+}
+function auditedProvider(provider:AIProvider, options:AIProviderAuditContext):AIProvider {
+  const {sink}=options;
+  const actor={...options.actor},ctx={...options.request},metadata={...options.trace};
+  const scopeId=options.scopeId,resourceId=options.resourceId;
+  const validId=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9._:-]{1,128}$/u.test(v);
+  if(!validId(scopeId)||!validId(resourceId)||!validId(metadata.taskId)||
+    !metadata.providerId||!metadata.modelId)throw new AIProviderAuditError("before_invocation");
+  const now=options.now??Date.now,generate=options.generateRunId??(()=>crypto.randomUUID());
+  async function run<T>(operation:()=>Promise<AIResponse<T>>):Promise<AIResponse<T>>{
+    const runId=generate(),started=now();
+    const base={...metadata,stage:"provider" as const,agentId:actor.actorId,
+      agentInstanceId:actor.agentInstanceId,clientId:actor.clientId,delegatedUserId:actor.delegatedUserId,runId};
+    const initial=projectAiAuditTrace(base,actor,"success");
+    if(!initial||!initial.runId||!Number.isSafeInteger(started)||started<0)
+      throw new AIProviderAuditError("before_invocation");
+    const event={...ctx,category:"system" as const,actorId:actor.actorId,actorIdentity:actor,
+      scopeId,resourceType:"ai_task",resourceId};
+    try{await sink.append({...event,action:"ai.provider.start",outcome:"success",aiTrace:initial});}
+    catch{throw new AIProviderAuditError("before_invocation");}
+    let result:AIResponse<T>|undefined,failed:AIProviderError|undefined;
+    try{result=await operation();}catch(error){failed=safeError(error);}
+    const ended=now(),elapsed=ended-started;
+    const latency=Number.isSafeInteger(elapsed)&&elapsed>=0&&elapsed<=86400000?{latencyMs:elapsed}:{};
+    const category=failed&&isAiAuditErrorCategory(failed.code)?failed.code:failed?"unavailable":undefined;
+    const outcome=failed?"failure":"success";
+    const final=projectAiAuditTrace({...base,...latency,...(category?{errorCategory:category}:{})},actor,outcome);
+    try{
+      if(!final)throw Error("invalid trace");
+      await sink.append({...event,action:"ai.provider.finish",outcome,aiTrace:final});
+    }catch{throw new AIProviderAuditError("result_unconfirmed");}
+    if(failed)throw failed;
+    return result!;
+  }
+  return {generateText:request=>run(()=>provider.generateText(request)),
+    generateStructured:request=>run(()=>provider.generateStructured(request))};
+}
+
 /**
  * Explicitly select an adapter via server configuration. Never read env vars
  * or automatically route data to another provider.
@@ -84,6 +145,7 @@ async function withTimeout<T>(operation: () => Promise<T>, timeoutMs: number): P
 export function createConfiguredAIProvider(
   registry: AIProviderRegistry,
   config: AIProviderConfig,
+  audit?: AIProviderAuditContext,
 ): AIProvider {
   const providerName = config.provider?.trim();
   const model = config.model?.trim();
@@ -113,7 +175,7 @@ export function createConfiguredAIProvider(
     }
     throw lastError;
   }
-  return {
+  const configured:AIProvider = {
     generateText(request) {
       return invoke(request, async () => {
         const response = await adapter.generateText(request);
@@ -128,6 +190,7 @@ export function createConfiguredAIProvider(
       return invoke(request, () => adapter.generateStructured(request));
     },
   };
+  return audit?auditedProvider(configured,audit):configured;
 }
 
 /** Backward-compatible single-adapter factory, with identical safe defaults. */

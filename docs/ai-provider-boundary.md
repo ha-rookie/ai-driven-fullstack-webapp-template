@@ -60,3 +60,7 @@ const provider = createConfiguredAIProvider(
 ```
 
 This is a contract and Fake Provider integration only. No live OpenAI/Anthropic/Google adapter, secret, deployment setting, or real provider connectivity has been configured. New tests and optional E2E were not added/run at user request; required CI is unchanged.
+
+## Optional required audit (#280)
+
+Pass trusted AIProviderAuditContext to createConfiguredAIProvider only after Agent authorization. Existing durable Audit receives logical run start/result with registered aliases, task/run/approval correlation, normalized outcome and bounded latency. No prompt/output/provider payload is persisted. Start failure prevents invocation; terminal audit failure is AIProviderAuditError(result_unconfirmed), not retryable provider failure. No provider activation or new sink is implied.
