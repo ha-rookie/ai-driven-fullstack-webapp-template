@@ -1,3 +1,5 @@
+import {reconcileApprovedRenameUsage} from "../authorization/local-usage-meter";
+import {D1DurableAuditStore} from "../audit/durable-audit-store";
 import {D1AgentQuotaStore} from "../../infrastructure/d1-agent-quota-store";
 import {D1OperationModeStore,AI_OPERATION_KEYS,isAiControlAgentId,type AiOperationKey} from "../../infrastructure/d1-operation-mode-store";
 import {isSafeOperationMetadata} from "../../domain/operation-mode";
@@ -51,6 +53,20 @@ export async function handleLocalAiControlApi(request:Request,
     const v=body.value;
     if(!v||typeof v!=="object"||Object.getPrototypeOf(v)!==Object.prototype)return error(400,"invalid_request");
     const cmd=v as Record<string,unknown>;
+    if(cmd.key==="usage_reconcile"){
+      if(Object.keys(cmd).sort().join(",")!=="approvalId,key,reason,targetEnvironment"||
+        cmd.targetEnvironment!=="local"||typeof cmd.approvalId!=="string"||
+        !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(cmd.approvalId)||
+        !isSafeOperationMetadata(cmd.reason,200))return error(400,"invalid_request");
+      try{
+        const result=await reconcileApprovedRenameUsage(db,environment,scopeId,cmd.approvalId);
+        await new D1DurableAuditStore({db,environment}).append({...ctx,category:"mutation",
+          action:"ai_control.usage_reconcile",outcome:"success",actorId:actor.userId,
+          actorIdentity:{actorType:"human",actorId:actor.userId},scopeId,
+          resourceType:"agent_approval",resourceId:cmd.approvalId,reason:cmd.reason});
+        return Response.json(result,{headers:{"cache-control":"no-store"}});
+      }catch{return error(503,"usage_reconciliation_unconfirmed");}
+    }
     if(cmd.key==="quota_reconcile"){
       if(Object.keys(cmd).sort().join(",")!=="expectedExpiresAtMs,key,leaseId,reason,targetEnvironment"||
         cmd.targetEnvironment!=="local"||typeof cmd.leaseId!=="string"||!/^[A-Za-z0-9._:-]{1,128}$/u.test(cmd.leaseId)||
