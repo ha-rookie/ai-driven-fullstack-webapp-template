@@ -19,7 +19,7 @@ function fixture(){
   const sqlite=new DatabaseSync(":memory:");
   sqlite.exec("PRAGMA foreign_keys=ON;CREATE TABLE users(id TEXT PRIMARY KEY,status TEXT);CREATE TABLE scope_memberships(scope_id TEXT,user_id TEXT,role TEXT);INSERT INTO users VALUES('user-a','active'),('admin-a','active');INSERT INTO scope_memberships VALUES('workhub-company','user-a','employee'),('management','admin-a','system_admin');");
   for(const m of ["0015_operation_modes","0016_durable_audit_storage","0042_agent_identity"])sqlite.exec(readFileSync("migrations/"+m+".sql","utf8"));
-  sqlite.exec("INSERT INTO operation_modes VALUES('local','normal',1,'t','admin-a','fixture');");
+  sqlite.exec("INSERT INTO operation_modes VALUES('local','normal',1,'2026-12-06T00:00:00.000Z','admin-a','fixture');");
   const db={prepare(sql:string){const s=sqlite.prepare(sql);return {bind(...args:SQLInputValue[]){
     const sync=()=>({success:true,meta:{changes:Number(s.run(...args).changes)}});
     return {sync,run:async()=>sync(),first:async()=>s.get(...args)??null,all:async()=>({results:s.all(...args)})};
@@ -88,7 +88,7 @@ test("#280 client create, grants CAS, revoke and current Agent denial share exis
     assert.equal(await f.lifecycle.change({kind:"revoke",clientId:id,expectedGrants:[]},ctx),"changed");
     assert.equal((await registry.resolve(request))?.actor.clientStatus,"revoked");
     const response=await handleLocalAgentApprovalApi(request,{DB:f.db,RUNTIME_ENVIRONMENT:"local",WORKHUB_DEMO_MODE:"true"},ctx,DEFAULT_SESSION_POLICY,{write:()=>{}});
-    assert.equal(response?.status,403);
+    assert.equal(response?.status,403,await response?.text());
     const records=(await f.store.search({limit:20})).items.map(x=>x.record);
     for(const name of ["agent_client.create","agent_client.replace_grants","agent_client.revoke"])
       assert.ok(records.some(x=>x.action===name&&x.outcome==="success"&&x.actorId==="admin-a"&&x.resourceId===id));
