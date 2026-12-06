@@ -1,3 +1,4 @@
+import {D1AgentQuotaStore} from "../../infrastructure/d1-agent-quota-store";
 import {D1OperationModeStore,AI_OPERATION_KEYS,isAiControlAgentId,type AiOperationKey} from "../../infrastructure/d1-operation-mode-store";
 import {isSafeOperationMetadata} from "../../domain/operation-mode";
 import {findScopeMembership,resolveHumanActor} from "../authorization";
@@ -23,9 +24,10 @@ export async function handleLocalAiControlApi(request:Request,
     !isWorkhubDemoEnabled("local",env.WORKHUB_DEMO_MODE))return error(404,"not_found");
   if(request.method!=="GET"&&request.method!=="PATCH")return error(405,"method_not_allowed");
   const query=[...url.searchParams.entries()];
-  if(query.length>1||(query.length===1&&(request.method!=="GET"||query[0][0]!=="agentId"||!isAiControlAgentId(query[0][1]))))
+  if(query.length>1||(query.length===1&&(request.method!=="GET"||!((query[0][0]==="agentId"&&isAiControlAgentId(query[0][1]))||(query[0][0]==="quota"&&query[0][1]==="unresolved")))))
     return error(400,"invalid_request");
-  const requestedAgent=query[0]?.[1];
+  const requestedAgent=query[0]?.[0]==="agentId"?query[0][1]:undefined;
+  const quotaList=query[0]?.[0]==="quota";
   if(request.headers.has("authorization"))return error(403,"forbidden");
   try{
     const db=env.DB,environment="local",store=new D1OperationModeStore(db,environment);
@@ -40,7 +42,8 @@ export async function handleLocalAiControlApi(request:Request,
       const state=await store.readAiAgentControl(agentId);
       return state?Response.json({state},{headers:{"cache-control":"no-store"}}):error(404,"not_found");
     };
-    if(request.method==="GET")return requestedAgent?agentView(requestedAgent):view();
+    const quota=new D1AgentQuotaStore(db,environment);
+    if(request.method==="GET")return quotaList?Response.json({items:await quota.unresolved()},{headers:{"cache-control":"no-store"}}):requestedAgent?agentView(requestedAgent):view();
     const csrf=await requireCsrfProtection(request);
     if(!csrf.allowed)return csrfGuardFailureResponse(csrf,ctx.requestId);
     const body=await readJsonBody(request,{maxBytes:4096});
@@ -48,6 +51,23 @@ export async function handleLocalAiControlApi(request:Request,
     const v=body.value;
     if(!v||typeof v!=="object"||Object.getPrototypeOf(v)!==Object.prototype)return error(400,"invalid_request");
     const cmd=v as Record<string,unknown>;
+    if(cmd.key==="quota_reconcile"){
+      if(Object.keys(cmd).sort().join(",")!=="expectedExpiresAtMs,key,leaseId,reason,targetEnvironment"||
+        cmd.targetEnvironment!=="local"||typeof cmd.leaseId!=="string"||!/^[A-Za-z0-9._:-]{1,128}$/u.test(cmd.leaseId)||
+        typeof cmd.expectedExpiresAtMs!=="number"||!Number.isSafeInteger(cmd.expectedExpiresAtMs)||cmd.expectedExpiresAtMs<1||
+        !isSafeOperationMetadata(cmd.reason,200))return error(400,"invalid_request");
+      const receipt=await prepareDurableAuditRecord({...ctx,category:"mutation",action:"ai_control.quota_reconcile",
+        outcome:"success",actorId:actor.userId,actorIdentity:{actorType:"human",actorId:actor.userId},
+        scopeId,resourceType:"agent_quota_reservation",resourceId:cmd.leaseId,reason:cmd.reason},environment);
+      const audit=db.prepare(`INSERT INTO durable_audit_events(id,environment,occurred_at,request_id,category,action,outcome,
+        actor_id,scope_id,resource_type,resource_id,record_json,record_sha256,created_at)
+        VALUES(?,CASE WHEN changes()=1 THEN ? ELSE NULL END,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(
+        receipt.id,environment,receipt.occurredAt,receipt.record.requestId,receipt.record.category,receipt.record.action,
+        receipt.record.outcome,actor.userId,scopeId,"agent_quota_reservation",cmd.leaseId,receipt.recordJson,receipt.recordSha256,receipt.occurredAt);
+      try{await quota.reconcile({leaseId:cmd.leaseId,expectedExpiresAtMs:cmd.expectedExpiresAtMs,actorId:actor.userId,scopeId},audit);}
+      catch{return error(503,"quota_reconciliation_unconfirmed");}
+      return Response.json({released:true},{headers:{"cache-control":"no-store"}});
+    }
     const individual=cmd.key==="agent";
     if(Object.keys(cmd).sort().join(",")!==(individual?"agentId,enabled,expectedVersion,key,reason,targetEnvironment":"enabled,expectedVersion,key,reason,targetEnvironment")||
       cmd.targetEnvironment!=="local"||(individual?!isAiControlAgentId(cmd.agentId):!AI_OPERATION_KEYS.includes(cmd.key as AiOperationKey))||
