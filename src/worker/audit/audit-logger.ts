@@ -2,6 +2,7 @@ import { redactLogValue } from "../../shared/logging/redaction";
 import { systemClock } from "../../shared/runtime";
 import { isRuntimeEnvironment } from "../../shared/runtime";
 import { isOperationMode, isSafeOperationMetadata } from "../../domain/operation-mode";
+import { projectAiAuditTrace, isAiAuditErrorCategory } from "./ai-trace";
 import type {
   AuditActorIdentity,
   AuditEvent,
@@ -54,7 +55,8 @@ export const toStructuredAuditRecord = (
   if (event.resourceId !== undefined) {
     Object.assign(record, { resourceId: event.resourceId });
   }
-  if (event.reason !== undefined) {
+  // AI trace callers must never copy an arbitrary reason into either sink.
+  if (event.reason !== undefined && (event.aiTrace === undefined || isAiAuditErrorCategory(event.reason))) {
     Object.assign(record, { reason: event.reason });
   }
   if (
@@ -77,6 +79,8 @@ export const toStructuredAuditRecord = (
     } });
   }
 
+  const trace = projectAiAuditTrace(event.aiTrace, record.actorIdentity, record.outcome);
+  if (trace) Object.assign(record, { aiTrace: trace });
   return record;
 };
 

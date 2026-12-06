@@ -260,3 +260,42 @@ Unit tests verify:
 Local CI applies `0016_durable_audit_storage.sql` and verifies the required Production schema baseline. It does not run a remote Production migration, export, or purge.
 
 Remote log/Audit ingestion verification is not part of baseline PR CI.
+
+
+## AI Audit Context & Trace (#280 Phase 1)
+
+The existing AuditEvent, structured console record and #44 Durable Audit
+projection share one optional flat allowlist: stage, agent/instance/client/
+delegated user, tool and operation, known risk, approval ID/approver/decision,
+registered provider/model aliases, application-issued task/run IDs, bounded
+numeric latency and input/output units, and controlled error category.
+Provider/model and task/run fields are omitted when unknown; model identity
+alone is not reproducibility evidence. Usage units are optional and
+provider-defined, not a cost estimate. The existing request ID links events
+within a request; the immutable proposal ID links the authenticated human
+decision and subsequent agent execution across requests.
+
+Only trusted server code supplies these values. Do not copy tool arguments,
+user-provided trace IDs, provider raw IDs, prompts, input/output text, reason
+bodies, exception messages, headers, secrets, raw/hashed credentials,
+or unnecessary PII. Identifiers must be opaque registered or generated
+values, not a place to encode content. Shape/prefix validation and shared
+redaction are defense in depth, not a universal secret detector. Malformed
+recognized fields drop the trace; unrelated fields are ignored without
+accessor evaluation. Human decision trace must match the recorded approver;
+agent trace must match the authenticated actor and its delegated context.
+No free-form reason is serialized with AI metadata.
+
+The existing Actor Guard emits tool/operation and controlled denial category
+for identified agents (unknown actors are not fabricated). Read mode is
+known read risk; other modes alone do not imply risk. The existing
+AgentApprovalService uses its fixed proposal and trusted action definition
+to emit proposal, human decision and execution trace; authenticated
+preflight/decision failures are classified without exception text.
+Existing #279 local API persists approval events through #44 unchanged;
+guard events continue to follow the existing selected-sink policy.
+No new audit table, retention override, remote write or provider invocation.
+This slice does not yet wire the configured AI provider adapter, registry
+lifecycle changes or bounded AI search/export; those are subsequent work.
+Retention and environment separation follow #44, admin/export rights
+#41/#282/#412 and project policy/legal/contract requirements.

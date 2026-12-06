@@ -124,6 +124,13 @@ export const authorizeActorAction = async (
       ...(identity ? { actorId: identity.actorId, actorIdentity: identity } : {}),
       ...(input ? { scopeId: input.scopeId, resourceId: input.resourceId } : {}),
       ...(!decision.allowed ? { reason: decision.reason } : {}),
+      ...(identity?.actorType === "agent" ? { aiTrace: {
+        stage: "authorization" as const, agentId: identity.actorId,
+        agentInstanceId: identity.agentInstanceId, clientId: identity.clientId,
+        delegatedUserId: identity.delegatedUserId, toolId: definition.toolId, operation: definition.action,
+        ...(definition.mode === "read" ? { risk: "read" as const } : {}),
+        ...(!decision.allowed ? { errorCategory: decision.reason } : {}),
+      } } : {}),
     });
     return decision;
   };
