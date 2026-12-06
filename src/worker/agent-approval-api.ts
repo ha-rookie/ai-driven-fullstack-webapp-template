@@ -1,3 +1,4 @@
+import {createLocalUsageRequest,reconcileApprovedRenameUsage} from "./authorization/local-usage-meter";
 import {createLocalAgentQuotaBoundary,LocalQuotaError} from "./authorization/local-agent-quota";
 import {createLocalAiBoundary,sameAiAgent} from "./authorization/ai-operation-control";
 import { AgentApprovalService, AgentApprovalError, D1AgentApprovalStore, D1AgentRegistry,
@@ -44,6 +45,8 @@ export async function handleLocalAgentApprovalApi(request:Request,
   if(!["localhost","127.0.0.1","[::1]"].includes(url.hostname)||
     (env.RUNTIME_ENVIRONMENT!==undefined&&env.RUNTIME_ENVIRONMENT!=="local"))return error(rid,404,"not_found");
   const quota=createLocalAgentQuotaBoundary(env.DB,ctx,"example_resource.rename");
+  const usage=createLocalUsageRequest(env.DB,ctx);
+  const finish=async(response:Response,settled:boolean)=>quota.finish(await usage.finish(response,settled),settled);
   try{
     const environment=resolveWorkhubRuntimeEnvironment(request,env.RUNTIME_ENVIRONMENT);
     if(environment!=="local"||!isWorkhubDemoEnabled(environment,env.WORKHUB_DEMO_MODE))
@@ -99,6 +102,7 @@ export async function handleLocalAgentApprovalApi(request:Request,
         const decision=await control.check("example_resource.rename",stage,t,d,c);
         if(!decision.allowed||!sameAiAgent(actor,decision.actor))throw new AgentApprovalError("forbidden");
         await quota.enter(actor,t.scopeId);
+        usage.observe(actor,t.scopeId,propose?"agent_approval.propose":"agent_approval.execute");
       },resolveApprover:async()=>approverId,loadTargetVersion:adapter.loadTargetVersion,execute:adapter.execute});
     if(list){
       const member=await findScopeMembership(db,approverId,scopeId);
@@ -141,11 +145,16 @@ export async function handleLocalAgentApprovalApi(request:Request,
     const sink=new D1DurableAuditStore({db,environment});
     for(const event of events)await sink.append(event);
     if(failed!==undefined){
-      if(failed instanceof LocalQuotaError)return failed.response;
-      if(failed instanceof AgentApprovalError)return quota.finish(error(rid,statusFor(failed.code),failed.code),failed.code!=="execution_unknown");
-      return error(rid,503,"approval_unavailable");
+      if(failed instanceof LocalQuotaError)return finish(failed.response,false);
+      if(failed instanceof AgentApprovalError)return finish(error(rid,statusFor(failed.code),failed.code),failed.code!=="execution_unknown");
+      return finish(error(rid,503,"approval_unavailable"),false);
     }
     if(!result)return error(rid,503,"approval_unavailable");
-    return quota.finish(json(publicRecord(result)),true);
-  }catch{return error(rid,503,"approval_unavailable");}
+    if(decide&&initial.type==="human")usage.observe({actorType:"human",actorId:initial.userId},result.scopeId,"agent_approval.decide");
+    if(execute&&result.state==="executed"){
+      try{await reconcileApprovedRenameUsage(db,environment,result.scopeId,result.id);}
+      catch{usage.markUnconfirmed();}
+    }
+    return finish(json(publicRecord(result)),true);
+  }catch{return finish(error(rid,503,"approval_unavailable"),false);} 
 }
