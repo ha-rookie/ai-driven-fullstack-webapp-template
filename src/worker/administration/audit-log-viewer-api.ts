@@ -21,6 +21,8 @@ export interface AuditLogViewerEnvironment {
 
 export interface AuditLogViewerOptions {
   readonly authorizationPolicy?: RolePolicy;
+  /** Explicit local Reference composition only; never infer an external environment. */
+  readonly allowImplicitLocalEnvironment?: boolean;
 }
 
 const defaultAuthorizationPolicy: RolePolicy = {
@@ -136,7 +138,13 @@ export const handleAuditLogViewerApi = async (
     return error(requestId, 405, "method_not_allowed", "Method not allowed");
   }
 
-  const environment = env.RUNTIME_ENVIRONMENT;
+  // Local Vite/Workerd uses the root configuration without runtime vars.
+  // Preserve the explicit-environment contract for generic callers and all
+  // external hosts; never replace an invalid configured environment.
+  const environment = env.RUNTIME_ENVIRONMENT === undefined &&
+    options.allowImplicitLocalEnvironment === true &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+    ? "local" : env.RUNTIME_ENVIRONMENT;
   if (!environment || !isRuntimeEnvironment(environment)) {
     return error(requestId, 503, "runtime_environment_required", "Runtime environment is unavailable");
   }

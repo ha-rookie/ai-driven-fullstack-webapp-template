@@ -38,7 +38,9 @@ test("#280 real Workerd client lifecycle, revoked agent and scoped AI audit sear
   try{
     await login(page,"aoi");
     expect((await mutate(page,command,true)).status).toBe(403);
-    expect((await search(page,path)).status).toBe(403);
+    const deniedSearch=await search(page,path);
+    expect(deniedSearch.status).toBe(403);
+    expect(JSON.parse(deniedSearch.body).error.code).toBe("forbidden");
     await page.context().clearCookies();await login(page,"kai");
     expect((await mutate(page,command,false)).status).toBe(403);
     expect(await mutate(page,command,true)).toMatchObject({status:200});

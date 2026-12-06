@@ -150,3 +150,26 @@ test("#280 AI audit search binds exact client and delegated user and bounded tim
   assert.equal((await call(base.replace("/audit?","/audit/export?")))?.status,403);
   assert.equal(admin.calls.filter(x=>x.sql.includes("FROM durable_audit_events")).length,count);
 });
+
+test("#280 local audit composition resolves only missing loopback environment, preserving authorization", async () => {
+  const employee = auditDbForRole("employee");
+  const admin = auditDbForRole("system_admin");
+  const options = { allowImplicitLocalEnvironment: true };
+  const headers = { cookie: "app_session=synthetic-session-only" };
+  const suffix = "/api/admin/audit?scopeId=workhub-company&clientId=client-a&startAt=2026-12-01T00%3A00%3A00.000Z&endAt=2026-12-06T00%3A00%3A00.000Z";
+  const local = new Request("http://localhost"+suffix,{headers});
+  const denied = await handleAuditLogViewerApi(local,{DB:employee.db},"local-employee",options);
+  assert.equal(denied?.status,403);
+  assert.equal(employee.calls.some(c=>c.sql.includes("FROM durable_audit_events")),false);
+  const allowed = await handleAuditLogViewerApi(local,{DB:admin.db},"local-admin",options);
+  assert.equal(allowed?.status,200);
+  assert.ok(admin.calls.some(c=>c.sql.includes("FROM durable_audit_events")&&c.values.includes("local")));
+  for(const [request,env] of [
+    [new Request("https://example.test"+suffix,{headers}),{DB:admin.db}],
+    [local,{DB:admin.db,RUNTIME_ENVIRONMENT:"invalid"}],
+  ] as const){
+    assert.equal((await handleAuditLogViewerApi(request,env,"invalid-env",options))?.status,503);
+  }
+  assert.equal((await handleAuditLogViewerApi(local,{DB:admin.db},"no-opt-in"))?.status,503);
+  assert.equal((await handleAuditLogViewerApi(local,{DB:admin.db,RUNTIME_ENVIRONMENT:"production"},"production",options))?.status,403);
+});

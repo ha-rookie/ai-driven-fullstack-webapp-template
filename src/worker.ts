@@ -287,6 +287,7 @@ export default {
       request,
       env,
       requestContext.requestId,
+      { allowImplicitLocalEnvironment: env.WORKHUB_DEMO_MODE !== "false" },
     );
     if (auditViewerResponse) return api(auditViewerResponse);
 
