@@ -4,6 +4,8 @@ import {authorizeActorAction,type ActorActionDefinition,type ActorGuardDependenc
 import {writeAuditSafely} from "../audit/audit-logger";
 import {isAiAuditErrorCategory,type AiAuditErrorCategory} from "../audit/ai-trace";
 import type {AuditActorIdentity,RequestContext} from "../audit/types";
+import {AgentApprovalError,type AgentApprovalService} from "../authorization/agent-approval";
+import type {AgentApprovalRecord,AgentApprovalStore} from "../authorization/agent-approval-store";
 
 type Agent=Extract<AuditActorIdentity,{actorType:"agent"}>;
 type Gate="ready"|"waiting_approval"|"released"|"cancelled"|"expired";
@@ -13,12 +15,12 @@ type Payload=Target&{readonly taskId:string;readonly runId:string;readonly toolI
 export interface AgentTaskRecord {
   readonly taskId:string;readonly runId:string;readonly actor:Agent;readonly environment:string;
   readonly target:Target;readonly mode:"read"|"write";readonly revision:number;readonly gate:Gate;
-  readonly expiresAt:number;readonly updatedAt:string;readonly envelope:AsyncJobEnvelope<Payload>;
+  readonly approvalId?:string;readonly expiresAt:number;readonly updatedAt:string;readonly envelope:AsyncJobEnvelope<Payload>;
 }
 export interface AgentTaskView {
   readonly taskId:string;readonly runId:string;readonly requesterId:string;readonly agentId:string;
   readonly scopeId:string;readonly resourceId:string;readonly status:AgentTaskStatus;
-  readonly revision:number;readonly released:boolean;readonly correlationId:string;
+  readonly revision:number;readonly released:boolean;readonly correlationId:string;readonly approvalId?:string;
   readonly createdAt:string;readonly updatedAt:string;readonly expiresAt:string;
   readonly startedAt?:string;readonly completedAt?:string;readonly retryCount:number;
   readonly lastErrorCategory?:AiAuditErrorCategory;
@@ -27,6 +29,8 @@ export interface AgentTaskStore {
   get(environment:string,taskId:string):Promise<AgentTaskRecord|null>;
   insertOrGet(record:AgentTaskRecord):Promise<AgentTaskRecord>;
   advance(environment:string,taskId:string,expectedRevision:number,gate:Gate,updatedAt:string):Promise<AgentTaskRecord|null>;
+  bindApproval?(environment:string,taskId:string,revision:number,approvalId:string,now:number):Promise<AgentTaskRecord|null>;
+  releaseApproved?(environment:string,taskId:string,revision:number,approvalId:string,approvalRevision:number,now:number):Promise<AgentTaskRecord|null>;
 }
 const identifier=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(v)&&
   !/^(?:sk[-_]|pk[-_](?:live|test)|gh[pousr]_|github_pat_|bearer_|xox[baprs]-|AIza|eyJ)/iu.test(v);
@@ -76,12 +80,13 @@ export function projectAgentTask(r:AgentTaskRecord,job:AsyncJobRecord|null):Agen
     scopeId:r.target.scopeId,resourceId:r.target.resourceId,status,revision:r.revision,released:r.gate==="released",
     correlationId:r.envelope.correlationId??r.taskId,createdAt:r.envelope.requestedAt,updatedAt:job?.updatedAt??r.updatedAt,
     expiresAt:new Date(r.expiresAt).toISOString(),retryCount:Math.max(0,(job?.attempt??0)-1),
-    ...(job?.startedAt?{startedAt:job.startedAt}:{}),...(end?{completedAt:end}:{}),
+    ...(r.approvalId?{approvalId:r.approvalId}:{}),...(job?.startedAt?{startedAt:job.startedAt}:{}),...(end?{completedAt:end}:{}),
     ...(category?{lastErrorCategory:category}:{})};
 }
 export interface AgentTaskOptions{
   readonly environment:string;readonly definition:ActorActionDefinition;
   readonly store:AgentTaskStore;readonly jobs:AsyncJobStateStore;
+  readonly approval?:{readonly store:AgentApprovalStore;readonly service:AgentApprovalService};
   readonly now:()=>number;readonly generateId:()=>string;readonly ttlMs:number;
   /** Trusted server adapter. Must perform reads only; no business mutation or external dispatch. */
   readonly read:(target:Target)=>Promise<void>;
@@ -111,13 +116,13 @@ export class AgentTaskService{
   private async view(r:AgentTaskRecord):Promise<AgentTaskView>{
     return projectAgentTask(r,await this.options.jobs.getByIdempotencyKey(r.envelope.idempotencyKey));
   }
-  private audit(r:AgentTaskRecord,deps:ActorGuardDependencies,ctx:RequestContext,action:string,error?:AiAuditErrorCategory):void{
+  private audit(r:AgentTaskRecord,deps:ActorGuardDependencies,ctx:RequestContext,action:string,error?:AiAuditErrorCategory,proposal?:AgentApprovalRecord):void{
     const a=r.actor;
     writeAuditSafely(deps.audit,{...ctx,category:"system",action,outcome:error?"failure":"success",
       actorId:a.actorId,actorIdentity:a,scopeId:r.target.scopeId,resourceType:"agent_task",resourceId:r.taskId,
       aiTrace:{stage:"task",agentId:a.actorId,agentInstanceId:a.agentInstanceId,clientId:a.clientId,
         delegatedUserId:a.delegatedUserId,toolId:r.envelope.payload.toolId,operation:r.envelope.payload.action,
-        taskId:r.taskId,runId:r.runId,...(error?{errorCategory:error}:{})}});
+        taskId:r.taskId,runId:r.runId,...(proposal?{approvalId:proposal.id,approverId:proposal.approverId}:{}),...(error?{errorCategory:error}:{})}});
   }
   async create(raw:unknown,deps:ActorGuardDependencies,ctx:RequestContext):Promise<AgentTaskView>{
     if(!raw||typeof raw!=="object"||Object.getPrototypeOf(raw)!==Object.prototype)return fail("invalid_input");
@@ -158,26 +163,65 @@ export class AgentTaskService{
     if(now<r.expiresAt)return fail("conflict");
     const next=await this.advance(r,revision,"expired",now);this.audit(next,deps,ctx,"agent_task.expire");return this.view(next);
   }
+  private async proposal(r:AgentTaskRecord,id:string):Promise<AgentApprovalRecord>{
+    if(!identifier(id)||!this.options.approval||r.mode!=="write")return fail("approval_required");
+    const p=await this.options.approval.store.get(r.environment,id);
+    if(!p||p.environment!==r.environment||p.id!==id||!sameAgent(p.agent,r.actor)||
+      p.requesterId!==r.actor.delegatedUserId||p.scopeId!==r.target.scopeId||p.resourceId!==r.target.resourceId||
+      p.toolId!==r.envelope.payload.toolId||p.action!==r.envelope.payload.action)return fail("not_found");
+    return p;
+  }
+  async bindApproval(taskId:string,revision:number,id:string,deps:ActorGuardDependencies,ctx:RequestContext):Promise<AgentTaskView>{
+    const r=await this.load(taskId,deps,ctx),now=this.time(),p=await this.proposal(r,id);
+    if(now>=r.expiresAt||now>=p.expiresAt)return fail("expired");
+    if(r.gate!=="waiting_approval"||r.approvalId||r.revision!==revision||
+      (p.state!=="pending"&&p.state!=="approved")||!this.options.store.bindApproval)return fail("conflict");
+    const next=await this.options.store.bindApproval(r.environment,r.taskId,revision,id,now);
+    if(!next)return fail("conflict");
+    this.audit(next,deps,ctx,"agent_task.bind_approval",undefined,p);return this.view(next);
+  }
+  async executeApproved(taskId:string,revision:number,deps:ActorGuardDependencies,ctx:RequestContext):Promise<AgentTaskView>{
+    const r=await this.load(taskId,deps,ctx),now=this.time();
+    if(r.gate!=="waiting_approval"||r.revision!==revision)return fail("conflict");
+    const approval=this.options.approval;
+    if(!approval||!r.approvalId||!this.options.store.releaseApproved)return fail("approval_required");
+    const p=await this.proposal(r,r.approvalId);
+    if(now>=r.expiresAt||now>=p.expiresAt)return fail("expired");
+    if(p.state!=="approved"||p.decidedBy!==p.approverId||p.approverId===p.requesterId)return fail("approval_required");
+    const released=await this.options.store.releaseApproved(r.environment,r.taskId,revision,p.id,p.revision,now);
+    if(!released)return fail("conflict");
+    return this.run(released,deps,ctx,async()=>{
+      const result=await approval.service.execute(p.id,p.revision,deps,ctx);
+      if(result.id!==p.id||result.state!=="executed")return fail("execution_unknown");
+    },p);
+  }
   async executeRead(taskId:string,revision:number,deps:ActorGuardDependencies,ctx:RequestContext):Promise<AgentTaskView>{
     const r=await this.load(taskId,deps,ctx),now=this.time();
     if(r.mode!=="read"||r.gate==="waiting_approval")return fail("approval_required");
     if(now>=r.expiresAt)return fail("expired");
     const released=await this.advance(r,revision,"released",now);
-    this.audit(released,deps,ctx,"agent_task.release");
-    const result=await executeAsyncJob({envelope:released.envelope,store:this.options.jobs,
-      retryPolicy:{maxAttempts:1,baseDelayMs:1000,maxDelayMs:1000},leaseMs:30000,
-      clock:{now:()=>new Date(this.time())},
-      classifyError:error=>({retryable:false,code:error instanceof AgentTaskError?error.code:"dependency_failure"}),
-      handler:async()=>{
-        if(this.time()>=released.expiresAt)return fail("expired");
-        if(!sameAgent(await this.authorize(released.target,deps,ctx),released.actor))return fail("forbidden");
-        await this.options.read(released.target);
-      }});
-    if(result.kind!=="completed"&&result.kind!=="failed"&&result.kind!=="dead_letter"){
-      this.audit(released,deps,ctx,"agent_task.run","execution_unknown");return fail("execution_unknown");
+    return this.run(released,deps,ctx,()=>this.options.read(released.target));
+  }
+  private async run(released:AgentTaskRecord,deps:ActorGuardDependencies,ctx:RequestContext,
+    handler:()=>Promise<void>,proposal?:AgentApprovalRecord):Promise<AgentTaskView>{
+    this.audit(released,deps,ctx,"agent_task.release",undefined,proposal);
+    try{
+      const result=await executeAsyncJob({envelope:released.envelope,store:this.options.jobs,
+        retryPolicy:{maxAttempts:1,baseDelayMs:1000,maxDelayMs:1000},leaseMs:30000,
+        clock:{now:()=>new Date(this.time())},
+        classifyError:error=>({retryable:false,code:error instanceof AgentTaskError||error instanceof AgentApprovalError?error.code:"dependency_failure"}),
+        handler:async()=>{
+          if(!sameAgent(await this.authorize(released.target,deps,ctx),released.actor))return fail("forbidden");
+          if(this.time()>=released.expiresAt)return fail("expired");
+          await handler();
+        }});
+      if(result.kind!=="completed"&&result.kind!=="failed"&&result.kind!=="dead_letter")return fail("execution_unknown");
+      const view=await this.view(released);
+      this.audit(released,deps,ctx,"agent_task.run",view.lastErrorCategory,proposal);
+      return view;
+    }catch{
+      this.audit(released,deps,ctx,"agent_task.run","execution_unknown",proposal);
+      return fail("execution_unknown");
     }
-    const view=await this.view(released);
-    this.audit(released,deps,ctx,"agent_task.run",view.lastErrorCategory);
-    return view;
   }
 }
