@@ -235,3 +235,34 @@ test("#282 atomic business rename fence catches stop after claim and prevents re
     await assert.rejects(f.make(undefined,true).execute(p.id,p.revision,f.deps,ctx),/conflict|approval_required/);
   }finally{f.sqlite.close();}
 });
+
+test("#282 individual agent CAS, stale status and audit rollback share one transaction",async()=>{
+  const f=fixture();try{
+    // The existing minimal service fixture may omit later user-status migrations.
+    if(!f.sqlite.prepare("PRAGMA table_info(users)").all().some(c=>c.name==="status"))
+      f.sqlite.exec("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'");
+    f.sqlite.exec("INSERT INTO users(id,display_name,created_at,updated_at,status) VALUES('admin-a','Admin','t','t','active');"+
+      "INSERT INTO scope_memberships(scope_id,user_id,role,created_at,updated_at) VALUES('scope-a','admin-a','system_admin','t','t');"+
+      "INSERT INTO agent_identities VALUES('test','agent-b','active','[]'),('test','agent-revoked','revoked','[]');");
+    const store=new D1OperationModeStore(f.db,"test");
+    const audit=(id:string)=>f.db.prepare(`INSERT INTO durable_audit_events(id,environment,occurred_at,request_id,category,action,outcome,
+      actor_id,scope_id,resource_type,resource_id,record_json,record_sha256,created_at)
+      VALUES(?,CASE WHEN changes()=1 THEN 'test' ELSE NULL END,'2026-12-06T00:00:00Z','req-a','mutation','ai_control.stop','success',
+      'admin-a','scope-a','agent_identity','agent-a','{}','fixture','2026-12-06T00:00:00Z')`).bind(id);
+    const command={agentId:"agent-a",enabled:false,expectedVersion:1,actorId:"admin-a",scopeId:"scope-a",reason:"fixture stop"};
+    await store.updateAiAgentControl(command,audit("audit-1"));
+    assert.deepEqual(await store.readAiAgentControl("agent-a"),{agentId:"agent-a",status:"disabled",version:2});
+    assert.deepEqual(await store.readAiAgentControl("agent-b"),{agentId:"agent-b",status:"active",version:2});
+    await assert.rejects(store.updateAiAgentControl({...command,enabled:true},audit("stale")));
+    await assert.rejects(store.updateAiAgentControl({...command,enabled:true,expectedVersion:2},audit("audit-1")));
+    assert.equal((await store.readAiAgentControl("agent-a"))?.status,"disabled");
+    assert.equal((await store.readAiControl()).version,2);
+    await assert.rejects(store.updateAiAgentControl({...command,agentId:"agent-revoked",enabled:true,expectedVersion:2},audit("revoked")));
+    await assert.rejects(store.updateAiAgentControl({...command,enabled:true,expectedVersion:2,actorId:"unauthorized"},audit("unauthorized")));
+    await store.updateAiAgentControl({...command,enabled:true,expectedVersion:2},audit("audit-2"));
+    assert.equal((await store.readAiAgentControl("agent-a"))?.status,"active");
+    assert.equal((await store.readAiControl()).version,3);
+    assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM durable_audit_events WHERE resource_type='agent_identity'").get()?.n,2);
+    await assert.rejects(store.updateAiAgentControl(command,audit("aba")));
+  }finally{f.sqlite.close();}
+});

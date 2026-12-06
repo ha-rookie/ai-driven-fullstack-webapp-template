@@ -15,6 +15,13 @@ export interface AiOperationState {
   readonly global:boolean;readonly rename:boolean;readonly triage:boolean;readonly provider:boolean;
   readonly updatedAt:string|null;readonly updatedBy:string|null;readonly reason:string|null;
 }
+export type AiAgentStatus="active"|"disabled"|"revoked";
+export interface AiAgentControlState {
+  readonly agentId:string;readonly status:AiAgentStatus;readonly version:number;
+}
+export const isAiControlAgentId=(v:unknown):v is string=>typeof v==="string"&&
+  /^agent-[A-Za-z0-9._:-]{1,122}$/u.test(v)&&
+  !/^agent-(?:sk[-_]|gh[pousr]_|github_pat_|bearer_|AIza|eyJ)/iu.test(v);
 interface AiRow {environment:string;version:number;global:number;rename:number;triage:number;provider:number;
   updatedAt:string|null;updatedBy:string|null;reason:string|null}
 const aiProjection="environment, ai_version AS version, ai_global_enabled AS 'global', ai_rename_enabled AS rename, ai_triage_enabled AS triage, ai_provider_enabled AS provider, ai_updated_at AS updatedAt, ai_updated_by AS updatedBy, ai_reason AS reason";
@@ -96,6 +103,46 @@ export class D1OperationModeStore implements OperationModeStore {
         input.actorId,input.scopeId);
     const results=await this.db.batch([change,audit]);
     if(results.length!==2||results.some(r=>!r.success||r.meta.changes!==1))
+      throw new OperationModeUnavailableError("dependency_failure");
+  }
+
+  /** Single snapshot of the authoritative identity and shared AI revision.
+   * Never project grants, credentials, delegated users or connections. */
+  async readAiAgentControl(agentId:string):Promise<AiAgentControlState|null>{
+    if((this.environment!=="local"&&this.environment!=="test")||!isAiControlAgentId(agentId))
+      throw new TypeError("invalid agent control target");
+    const r=await this.db.prepare(`SELECT a.id AS agentId,a.status AS status,m.ai_version AS version
+      FROM agent_identities a JOIN operation_modes m ON m.environment=a.environment
+      WHERE a.environment=? AND a.id=?`).bind(this.environment,agentId).first<AiAgentControlState>();
+    if(!r)return null;
+    if(r.agentId!==agentId||!["active","disabled","revoked"].includes(r.status)||
+      !Number.isSafeInteger(r.version)||r.version<1)throw new OperationModeUnavailableError("invalid_state");
+    return {agentId:r.agentId,status:r.status,version:r.version};
+  }
+
+  /** Shared version serializes changes across global/tool/provider/agent.
+   * The second statement must change exactly one identity, and the required
+   * audit must abort on zero changes. D1 batch rolls back all three together.
+   * No credential, grant, consent or client mutation; revoked is terminal. */
+  async updateAiAgentControl(input:{agentId:string;enabled:boolean;expectedVersion:number;actorId:string;scopeId:string;reason:string},
+    audit:D1PreparedStatement):Promise<void>{
+    if((this.environment!=="local"&&this.environment!=="test")||!isAiControlAgentId(input.agentId)||
+      typeof input.enabled!=="boolean"||!Number.isSafeInteger(input.expectedVersion)||input.expectedVersion<1||
+      input.expectedVersion>=Number.MAX_SAFE_INTEGER||!isSafeOperationMetadata(input.actorId,128)||
+      !isSafeOperationMetadata(input.scopeId,128)||!isSafeOperationMetadata(input.reason,200))
+      throw new TypeError("invalid agent control change");
+    const expected=input.enabled?"disabled":"active",next=input.enabled?"active":"disabled";
+    const version=this.db.prepare(`UPDATE operation_modes SET ai_version=ai_version+1,
+      ai_updated_at=?,ai_updated_by=?,ai_reason=? WHERE environment=? AND ai_version=? AND mode='normal'
+      AND EXISTS(SELECT 1 FROM users u JOIN scope_memberships m ON m.user_id=u.id
+        WHERE u.id=? AND u.status='active' AND m.scope_id=? AND m.role='system_admin')
+      AND EXISTS(SELECT 1 FROM agent_identities a WHERE a.environment=operation_modes.environment AND a.id=? AND a.status=?)`)
+      .bind(this.clock.now().toISOString(),input.actorId,input.reason,this.environment,input.expectedVersion,
+        input.actorId,input.scopeId,input.agentId,expected);
+    const change=this.db.prepare(`UPDATE agent_identities SET status=? WHERE environment=? AND id=? AND status=? AND changes()=1`)
+      .bind(next,this.environment,input.agentId,expected);
+    const results=await this.db.batch([version,change,audit]);
+    if(results.length!==3||results.some(r=>!r.success||r.meta.changes!==1))
       throw new OperationModeUnavailableError("dependency_failure");
   }
 
