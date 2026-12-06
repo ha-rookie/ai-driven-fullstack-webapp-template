@@ -185,3 +185,38 @@ store, actual MCP transport, user-facing endpoint, or modification of the existi
 search consumer. Its synthetic adapter tests are not evidence of real IdP/Host
 compatibility, end-to-end revocation or stale-index integration. Those require
 separate in-scope integration and evidence. No Remote D1, deployments or delivery.
+
+
+## Agent registry and current search authorization (#278 Phase 2)
+
+Migration 0042 adds environment-scoped agent identities, clients, delegated
+connections and hash-only opaque credentials. Agent identity, instance, client
+and delegated user are distinct; foreign keys prevent cross-environment links
+and delete the delegated connection/credential when its user is removed.
+Only trusted provisioning may register or change these rows. No issue-time
+credential, live registry, enrollment/admin endpoint or MCP transport is added.
+
+The separate registered-agent bearer adapter uses the existing 32-byte random
+opaque token format and SHA-256 hash primitive, with no session-cookie fallback.
+Human access continues through the existing application session resolver.
+For every invocation the adapter joins the current agent/client/connection/
+credential/user rows and intersects current client grants with credential grants.
+Status, consent, expiry, missing state, malformed grants and current membership
+are checked by the existing actor guard. Do not cache registry state. Production
+composition must choose the authoritative D1 binding and consistency policy; a
+decision is not a transactional lock against later changes. Do not reuse browser
+session tokens as agent credentials. The opaque bearer adapter is a local/test
+reference, not an OAuth authorization server, public credential issuance flow
+or evidence of compatibility with any external Host. Those remain gated.
+
+The opt-in registered-agent search adapter composes the existing #305
+SearchApplicationService and its normal user authorization, provider, hydrator,
+cursor and projection ports. The user is derived from the registered connection,
+not client input; the cursor is separately bound to connection/agent/instance/
+client/user/environment. For every candidate, intersect current user
+authorization with actor and egress grants and a trusted current resource ACL.
+Recheck before hydration and before returning results. Bound candidate count at
+100; no new search engine, no endpoint and no direct DB tool. This conservative
+reference makes extra per-candidate reads; performance and batching require
+separate measurement before production exposure. Local SQLite + real search
+service integration tests are not remote Host or deployed endpoint evidence.
