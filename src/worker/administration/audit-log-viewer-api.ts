@@ -7,6 +7,7 @@ import {
   type AuditSearchQuery,
 } from "../audit";
 import { apiErrorResponse } from "../http";
+import { projectAiAuditTrace } from "../audit/ai-trace";
 
 const AUDIT_VIEW_ACTION = "audit:view";
 const DEFAULT_LIMIT = 20;
@@ -129,7 +130,8 @@ export const handleAuditLogViewerApi = async (
   options: AuditLogViewerOptions = {},
 ): Promise<Response | null> => {
   const url = new URL(request.url);
-  if (url.pathname !== "/api/admin/audit") return null;
+  const exportRequested=url.pathname==="/api/admin/audit/export"||url.searchParams.has("export");
+  if (url.pathname !== "/api/admin/audit" && url.pathname !== "/api/admin/audit/export") return null;
   if (request.method !== "GET") {
     return error(requestId, 405, "method_not_allowed", "Method not allowed");
   }
@@ -153,7 +155,7 @@ export const handleAuditLogViewerApi = async (
   let query: AuditSearchQuery;
   try {
     scopeId = bounded(url.searchParams.get("scopeId")) ?? "";
-    if (!scopeId || url.searchParams.getAll("requestId").length > 1) {
+    if (!scopeId || ["scopeId","requestId","clientId","delegatedUserId","startAt","endAt"].some(k=>url.searchParams.getAll(k).length>1)) {
       throw new TypeError("Invalid Audit request query");
     }
     query = {
@@ -164,6 +166,8 @@ export const handleAuditLogViewerApi = async (
       action: bounded(url.searchParams.get("action")),
       requestId: auditRequestId(url.searchParams.get("requestId")),
       actorId: bounded(url.searchParams.get("actorId")),
+      clientId: auditRequestId(url.searchParams.get("clientId")),
+      delegatedUserId: auditRequestId(url.searchParams.get("delegatedUserId")),
       scopeId,
       resourceType: bounded(url.searchParams.get("resourceType")),
       resourceId: bounded(url.searchParams.get("resourceId")),
@@ -187,6 +191,12 @@ export const handleAuditLogViewerApi = async (
       return error(requestId, authorization.status, authorization.code, authorization.message);
     }
 
+    // Read permission never grants bulk egress. No export policy is enabled
+    // by this template; project-specific #412 approval is a separate gate.
+    if(exportRequested)return error(requestId,403,"audit_export_disabled","Audit export is not enabled");
+    const aiSearch=query.clientId!==undefined||query.delegatedUserId!==undefined;
+    if(aiSearch&&(environment!=="local"&&environment!=="test"))
+      return error(requestId,403,"ai_audit_search_disabled","AI audit search is not enabled");
     const result = await new D1DurableAuditStore({
       db: env.DB,
       environment,
@@ -206,6 +216,7 @@ export const handleAuditLogViewerApi = async (
         resourceType: item.record.resourceType ?? null,
         resourceId: item.record.resourceId ?? null,
         reason: item.record.reason ?? null,
+        ...(aiSearch?{aiTrace:projectAiAuditTrace(item.record.aiTrace,item.record.actorIdentity,item.record.outcome)??null}:{}),
       })),
       nextCursor: encodeCursor(result.nextCursor),
     });

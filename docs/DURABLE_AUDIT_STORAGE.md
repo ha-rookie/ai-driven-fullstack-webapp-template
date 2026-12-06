@@ -234,3 +234,32 @@ Production schema baselineにも `durable_audit_events` と必要Indexを追加�
 - `src/worker/audit/durable-audit-store.ts`
 - `migrations/0016_durable_audit_storage.sql`
 - `tests/durable-audit-storage.test.ts`
+
+## AI trace search and Client administration (#280 Phase 3)
+
+The existing audit store/API supports exact clientId and delegatedUserId
+filters, using fixed JSON paths and bind values, including Client lifecycle
+records by resource reference (delegated user filtering excludes lifecycle
+records without a delegated user). AI filters require scope and both UTC
+timestamps, a maximum 31-day query window, existing cursor and row bounds.
+This is a query safety limit, NOT the retention or export period. Returned
+records are hash checked and filter values checked against the projected
+record. Fixed JSON extraction may scan rows in the selected time/scope
+window; no new index or unmeasured performance guarantee. HTTP AI filters
+are local/test only, scope admin authorization and no-store unchanged.
+Return the existing allowlisted AI trace, never raw record JSON.
+
+The local loopback demo-only POST /api/local/agent-clients uses current human
+session, CSRF, system_admin in the fixed single Workhub management scope,
+normal mode and existing lifecycle atomic audit. Only synthetic client IDs
+and the one fixed reference rename grant are admitted; no credential
+provisioning, arbitrary project scopes, admin UI or real Host connection.
+Lifecycle results are exercised on actual local Workerd D1 by browser E2E.
+
+Audit view does not authorize export. The export route/query is explicitly
+denied even to an authorized viewer; no export artifact is created.
+A project must explicitly decide retention, exportable period, allowed
+roles, classification and destination, volume limits, approval/step-up,
+audit, download authorization and artifact expiry under #44/#41/#282/#412
+and legal/contract requirements before enabling export. No universal
+180-day period, no export activation, purge or remote D1 operation.

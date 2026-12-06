@@ -7,6 +7,7 @@ import {
   type RuntimeEnvironment,
 } from "../../shared/runtime";
 import { toStructuredAuditRecord } from "./audit-logger";
+import { projectAiAuditTrace } from "./ai-trace";
 import type {
   AuditCategory,
   AuditEvent,
@@ -39,6 +40,8 @@ export interface AuditSearchQuery {
   readonly action?: string;
   readonly requestId?: string;
   readonly actorId?: string;
+  readonly clientId?: string;
+  readonly delegatedUserId?: string;
   readonly scopeId?: string;
   readonly resourceType?: string;
   readonly resourceId?: string;
@@ -159,6 +162,15 @@ const validateSearchQuery = (query: AuditSearchQuery): number => {
   assertBoundedFilter(query.resourceType, "resourceType");
   assertBoundedFilter(query.resourceId, "resourceId");
 
+  if(query.clientId!==undefined||query.delegatedUserId!==undefined){
+    for(const v of [query.clientId,query.delegatedUserId]){
+      if(v!==undefined&&(!/^[A-Za-z0-9._:-]{1,128}$/u.test(v)||/^(?:sk[-_]|gh[pousr]_|github_pat_|bearer_|AIza|eyJ)/iu.test(v)))
+        throw new TypeError("Invalid AI audit identity filter");
+    }
+    if(!query.scopeId||!query.startAt||!query.endAt||
+      Date.parse(query.endAt)-Date.parse(query.startAt)>31*86400000)
+      throw new RangeError("AI audit search requires scope and a bounded UTC interval");
+  }
   return normalizeSearchLimit(query.limit);
 };
 
@@ -324,6 +336,15 @@ export class D1DurableAuditStore implements DurableAuditSink {
       where.push("resource_id = ?");
       values.push(query.resourceId);
     }
+    if(query.clientId!==undefined){
+      // Only fixed JSON paths; malformed JSON cannot be evaluated by json_extract.
+      where.push("(CASE WHEN json_valid(record_json) THEN json_extract(record_json,'$.aiTrace.clientId') END = ? OR (resource_type='agent_client' AND resource_id=?))");
+      values.push(query.clientId,query.clientId);
+    }
+    if(query.delegatedUserId!==undefined){
+      where.push("CASE WHEN json_valid(record_json) THEN json_extract(record_json,'$.aiTrace.delegatedUserId') END = ?");
+      values.push(query.delegatedUserId);
+    }
     if (query.cursor !== undefined) {
       where.push("(occurred_at < ? OR (occurred_at = ? AND id < ?))");
       values.push(query.cursor.occurredAt, query.cursor.occurredAt, query.cursor.id);
@@ -352,6 +373,16 @@ export class D1DurableAuditStore implements DurableAuditSink {
       if ((query.requestId !== undefined && record.requestId !== query.requestId)
         || (query.scopeId !== undefined && record.scopeId !== query.scopeId)) {
         throw new DurableAuditIntegrityError("Audit correlation/scope index mismatch");
+      }
+      if(query.clientId!==undefined||query.delegatedUserId!==undefined){
+        const trace=projectAiAuditTrace(record.aiTrace,record.actorIdentity,record.outcome);
+        if(record.timestamp!==row.occurred_at||
+          (query.startAt!==undefined&&record.timestamp<query.startAt)||
+          (query.endAt!==undefined&&record.timestamp>query.endAt)||
+          (query.clientId!==undefined&&trace?.clientId!==query.clientId&&
+            !(record.resourceType==="agent_client"&&record.resourceId===query.clientId))||
+          (query.delegatedUserId!==undefined&&trace?.delegatedUserId!==query.delegatedUserId))
+          throw new DurableAuditIntegrityError("AI audit filter mismatch");
       }
       items.push({ id: row.id, environment: row.environment, record });
     }
