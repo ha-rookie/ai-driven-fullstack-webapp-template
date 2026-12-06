@@ -1,3 +1,4 @@
+import {createLocalAgentQuotaBoundary,LocalQuotaError} from "./authorization/local-agent-quota";
 import {createLocalAiBoundary,sameAiAgent} from "./authorization/ai-operation-control";
 import {D1AgentRegistry,isCurrentAgent,registeredAgentDependencies,type ActorActionDefinition,type ActorGuardDependencies} from "./authorization";
 import {D1OperationModeStore} from "../infrastructure/d1-operation-mode-store";
@@ -49,6 +50,7 @@ export async function handleLocalAgentTaskApi(request:Request,
   const rid=ctx.requestId;
   if(!["localhost","127.0.0.1","[::1]"].includes(url.hostname)||
     (env.RUNTIME_ENVIRONMENT!==undefined&&env.RUNTIME_ENVIRONMENT!=="local"))return error(rid,404,"not_found");
+  const quota=createLocalAgentQuotaBoundary(env.DB,ctx,"example_resource.rename");
   try{
     const environment=resolveWorkhubRuntimeEnvironment(request,env.RUNTIME_ENVIRONMENT);
     if(environment!=="local"||!isWorkhubDemoEnabled(environment,env.WORKHUB_DEMO_MODE))return error(rid,404,"not_found");
@@ -79,20 +81,27 @@ export async function handleLocalAgentTaskApi(request:Request,
       aiEffectGate:async(t,stage,actor,d,c)=>{
         const decision=await control.check("example_resource.rename",stage,t,d,c);
         if(!decision.allowed||!sameAiAgent(actor,decision.actor))throw new AgentTaskError("forbidden");
+        await quota.enter(actor,t.scopeId);
       },resolveApprover:async()=>"workhub-demo-ren"});
     if(list)return json(await service.query(parseAgentTaskQuery(url.searchParams),deps,ctx));
     if(detail)return json(await service.get(m![1],deps,ctx));
     const body=await readJsonBody(request,{maxBytes:4096});
     if(!body.ok)return error(rid,body.status,body.code);
-    if(create)return json(await service.create(body.value,deps,ctx));
+    if(create)return quota.finish(json(await service.create(body.value,deps,ctx)),true);
     const cmd=command(body.value,m![2]==="bind"),taskId=m![1],revision=cmd.expectedRevision;
     switch(m![2]){
-      case "bind":return json(await service.bindApproval(taskId,revision,cmd.approvalId!,deps,ctx));
-      case "execute":return json(await service.executeApproved(taskId,revision,deps,ctx));
+      case "bind":return quota.finish(json(await service.bindApproval(taskId,revision,cmd.approvalId!,deps,ctx)),true);
+      case "execute":{
+        const result=await service.executeApproved(taskId,revision,deps,ctx);
+        return quota.finish(json(result),result.status==="completed"||!result.released);
+      }
       case "cancel":return json(await service.cancel(taskId,revision,deps,ctx));
       case "expire":return json(await service.expire(taskId,revision,deps,ctx));
       default:return error(rid,405,"method_not_allowed");
     }
-  }catch(e){return e instanceof AgentTaskError?error(rid,statusFor(e.code),e.code==="not_found"?"forbidden":e.code):
-    error(rid,503,"task_unavailable");}
+  }catch(e){
+    if(e instanceof LocalQuotaError)return e.response;
+    if(e instanceof AgentTaskError)return quota.finish(error(rid,statusFor(e.code),e.code==="not_found"?"forbidden":e.code),e.code!=="execution_unknown");
+    return error(rid,503,"task_unavailable");
+  }
 }
