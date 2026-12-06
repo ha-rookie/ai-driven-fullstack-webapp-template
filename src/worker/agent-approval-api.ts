@@ -130,7 +130,10 @@ export async function handleLocalAgentApprovalApi(request:Request,
           const d=command.decision;
           if(d!=="approve"&&d!=="reject"&&d!=="revise")return error(rid,400,"invalid_request");
           result=await service.decide(id,command.expectedRevision,d,deps,ctx);
-        }else result=await service.execute(id,command.expectedRevision,deps,ctx);
+        }else{
+          quota.setExecutionReference({kind:"approval",id,revision:command.expectedRevision});
+          result=await service.execute(id,command.expectedRevision,deps,ctx);
+        }
       }
     }catch(e){failed=e;}
     // Persist the existing allow-listed audit records, including uncertain
