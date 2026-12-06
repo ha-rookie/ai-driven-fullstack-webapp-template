@@ -90,7 +90,7 @@ test("#281 real Workerd task lifecycle, scoped query/detail, human approval and 
     expect(rows).toContainEqual({name:"task-after",version:2});expect(rows).toContainEqual({n:1});
     const traces=rows.filter((r:{record_json?:string})=>r.record_json).map((r:{record_json:string})=>JSON.parse(r.record_json).aiTrace);
     expect(traces.some((v:{taskId:string;runId:string;approvalId:string})=>v.taskId===t.taskId&&v.runId===t.runId&&v.approvalId===proposal.id)).toBeTruthy();
-    const expiring=await create("expiring");sql("UPDATE agent_credentials SET expires_at=0 WHERE environment='local' AND connection_id="+quote(f.connection));
+    const expiring=await create("expiring");sql("UPDATE agent_credentials SET expires_at=1 WHERE environment='local' AND connection_id="+quote(f.connection));
     expect((await api.get(endpoint+"/"+expiring.taskId)).status()).toBe(401);
     expect((await api.get(query)).status()).toBe(401);
     sql("UPDATE agent_connections SET consent_active=0 WHERE environment='local' AND id="+quote(other.connection));
