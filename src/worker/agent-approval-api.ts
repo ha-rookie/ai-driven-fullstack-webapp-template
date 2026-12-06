@@ -1,3 +1,4 @@
+import {createLocalAgentQuotaBoundary,LocalQuotaError} from "./authorization/local-agent-quota";
 import {createLocalAiBoundary,sameAiAgent} from "./authorization/ai-operation-control";
 import { AgentApprovalService, AgentApprovalError, D1AgentApprovalStore, D1AgentRegistry,
   authorizeActorAction, findScopeMembership, registeredAgentDependencies, resolveHumanActor,
@@ -42,6 +43,7 @@ export async function handleLocalAgentApprovalApi(request:Request,
   const rid=ctx.requestId;
   if(!["localhost","127.0.0.1","[::1]"].includes(url.hostname)||
     (env.RUNTIME_ENVIRONMENT!==undefined&&env.RUNTIME_ENVIRONMENT!=="local"))return error(rid,404,"not_found");
+  const quota=createLocalAgentQuotaBoundary(env.DB,ctx,"example_resource.rename");
   try{
     const environment=resolveWorkhubRuntimeEnvironment(request,env.RUNTIME_ENVIRONMENT);
     if(environment!=="local"||!isWorkhubDemoEnabled(environment,env.WORKHUB_DEMO_MODE))
@@ -96,6 +98,7 @@ export async function handleLocalAgentApprovalApi(request:Request,
       aiEffectGate:async(t,stage,actor,d,c)=>{
         const decision=await control.check("example_resource.rename",stage,t,d,c);
         if(!decision.allowed||!sameAiAgent(actor,decision.actor))throw new AgentApprovalError("forbidden");
+        await quota.enter(actor,t.scopeId);
       },resolveApprover:async()=>approverId,loadTargetVersion:adapter.loadTargetVersion,execute:adapter.execute});
     if(list){
       const member=await findScopeMembership(db,approverId,scopeId);
@@ -135,10 +138,11 @@ export async function handleLocalAgentApprovalApi(request:Request,
     const sink=new D1DurableAuditStore({db,environment});
     for(const event of events)await sink.append(event);
     if(failed!==undefined){
-      if(failed instanceof AgentApprovalError)return error(rid,statusFor(failed.code),failed.code);
+      if(failed instanceof LocalQuotaError)return failed.response;
+      if(failed instanceof AgentApprovalError)return quota.finish(error(rid,statusFor(failed.code),failed.code),failed.code!=="execution_unknown");
       return error(rid,503,"approval_unavailable");
     }
     if(!result)return error(rid,503,"approval_unavailable");
-    return json(publicRecord(result));
+    return quota.finish(json(publicRecord(result)),true);
   }catch{return error(rid,503,"approval_unavailable");}
 }
