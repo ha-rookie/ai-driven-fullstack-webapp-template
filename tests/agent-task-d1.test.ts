@@ -1,3 +1,5 @@
+import {D1AgentQuotaStore} from "../src/infrastructure/d1-agent-quota-store";
+import type {QuotaAcquireInput} from "../src/worker/authorization/agent-rate-limit";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
@@ -264,5 +266,54 @@ test("#282 individual agent CAS, stale status and audit rollback share one trans
     assert.equal((await store.readAiControl()).version,3);
     assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM durable_audit_events WHERE resource_type='agent_identity'").get()?.n,2);
     await assert.rejects(store.updateAiAgentControl(command,audit("aba")));
+  }finally{f.sqlite.close();}
+});
+
+test("#393 shared SQLite quota atomic reservation, owner release and unresolved deadline",async()=>{
+  const f=fixture();try{
+    f.sqlite.exec(readFileSync("migrations/0046_agent_quota.sql","utf8"));
+    const a=new D1AgentQuotaStore(f.db,"test"),b=new D1AgentQuotaStore(f.db,"test");
+    const bucket=(key:string,dimension:"agent"|"tenant",quota=1)=>({key:key.repeat(64),dimension,quota,concurrency:1,windowMs:60000});
+    const input=(id:string,agent:string,tenantQuota=100):QuotaAcquireInput=>{
+      const nowMs=Date.now();return {nowMs,lease:{id,ownerKey:"f".repeat(64),expiresAtMs:nowMs+30000},
+        buckets:[bucket(agent,"agent"),bucket("c","tenant",tenantQuota)]};
+    };
+    const first=input("lease-a","a"),second=input("lease-b","b");
+    const outcomes=await Promise.all([a.acquire(first),b.acquire(second)]);
+    assert.equal(outcomes.filter(r=>r.kind==="allow").length,1);
+    assert.equal(outcomes.filter(r=>r.kind==="reject"&&r.dimension==="tenant"&&r.reason==="concurrency").length,1);
+    const won=outcomes[0].kind==="allow"?first:second,lost=won===first?second:first;
+    assert.equal(await b.release({...won.lease,ownerKey:"e".repeat(64)},Date.now()),"owner_mismatch");
+    assert.equal(await a.release(won.lease,Date.now()),"released");
+    assert.equal(await b.release(won.lease,Date.now()),"absent");
+    const other=await b.acquire({...lost,nowMs:Date.now()});
+    assert.equal(other.kind,"allow"); // denied reservation did not consume any rolling bucket
+    assert.equal(await a.release(lost.lease,Date.now()),"released");
+    const same=input("lease-retry",won===first?"a":"b");
+    const limited=await a.acquire(same);assert.equal(limited.kind,"reject");
+    if(limited.kind==="reject"){assert.equal(limited.dimension,"agent");assert.equal(limited.reason,"quota");}
+    f.sqlite.exec("UPDATE agent_quota_reservations SET quota_expires_at_ms=0 WHERE released=1");
+    const fresh=input("lease-fresh","a");assert.equal((await a.acquire(fresh)).kind,"allow");
+    const expired=Date.now()-1;
+    f.sqlite.prepare("UPDATE agent_quota_reservations SET lease_expires_at_ms=? WHERE lease_id=?").run(expired,fresh.lease.id);
+    await assert.rejects(b.acquire(input("lease-blocked","b")),/unavailable/);
+    assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM agent_quota_reservations WHERE released=0").get()?.n,1);
+    // A known-settled owner may release, even after its execution deadline.
+    assert.equal(await a.release({...fresh.lease,expiresAtMs:expired},Date.now()),"released");
+    assert.equal((await b.acquire(input("lease-after-settlement","b"))).kind,"allow");
+    await assert.rejects(a.acquire({...input("skew","d"),nowMs:Date.now()-60000}),/clock skew/);
+  }finally{f.sqlite.close();}
+});
+test("#393 persistent existing burst increment contract shared across store instances",async()=>{
+  const f=fixture();try{
+    f.sqlite.exec(readFileSync("migrations/0046_agent_quota.sql","utf8"));
+    const a=new D1AgentQuotaStore(f.db,"test"),b=new D1AgentQuotaStore(f.db,"test");
+    const nowMs=Date.now(),key="rate-limit:v1:ai-read-agent:actor:"+"a".repeat(64)+":"+nowMs;
+    const input={key,nowMs,resetAtMs:nowMs+60000};
+    const counts=await Promise.all([a.increment(input),b.increment(input),a.increment(input)]);
+    assert.deepEqual([...counts].sort(),[1,2,3]);
+    assert.equal(f.sqlite.prepare("SELECT count FROM agent_rate_buckets").get()?.count,3);
+    await assert.rejects(a.increment({...input,resetAtMs:nowMs}),/elapsed|invalid/);
+    assert.throws(()=>new D1AgentQuotaStore(f.db,"production" as unknown as "local"));
   }finally{f.sqlite.close();}
 });
