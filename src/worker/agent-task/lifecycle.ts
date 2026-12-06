@@ -35,6 +35,7 @@ type ErrorCode="invalid_input"|"forbidden"|"not_found"|"conflict"|"approval_requ
 export class AgentTaskError extends Error{constructor(readonly code:ErrorCode){super(code);}}
 const fail=(code:ErrorCode):never=>{throw new AgentTaskError(code);};
 const clone=(r:AgentTaskRecord):AgentTaskRecord=>structuredClone(r);
+const scopedKey=(environment:string,id:string):string=>JSON.stringify([environment,id]);
 const allowedGate=(from:Gate,to:Gate):boolean=>
   (from==="ready"&&(to==="released"||to==="cancelled"||to==="expired"))||
   (from==="waiting_approval"&&(to==="cancelled"||to==="expired"));
@@ -45,18 +46,18 @@ export class InMemoryAgentTaskStore implements AgentTaskStore{
   private readonly keys=new Map<string,string>();
   private readonly runs=new Set<string>();
   async get(environment:string,taskId:string):Promise<AgentTaskRecord|null>{
-    const r=this.rows.get(environment+":"+taskId);return r?clone(r):null;
+    const r=this.rows.get(scopedKey(environment,taskId));return r?clone(r):null;
   }
   async insertOrGet(r:AgentTaskRecord):Promise<AgentTaskRecord>{
-    const k=r.environment+":"+r.envelope.idempotencyKey;
+    const k=scopedKey(r.environment,r.envelope.idempotencyKey);
     const existing=this.keys.get(k);
     if(existing){const row=this.rows.get(existing);if(!row)return fail("conflict");return clone(row);}
-    const id=r.environment+":"+r.taskId,run=r.environment+":"+r.runId;
+    const id=scopedKey(r.environment,r.taskId),run=scopedKey(r.environment,r.runId);
     if(this.rows.has(id)||this.runs.has(run))return fail("conflict");
     this.rows.set(id,clone(r));this.keys.set(k,id);this.runs.add(run);return clone(r);
   }
   async advance(environment:string,taskId:string,expectedRevision:number,gate:Gate,updatedAt:string):Promise<AgentTaskRecord|null>{
-    const key=environment+":"+taskId,r=this.rows.get(key);
+    const key=scopedKey(environment,taskId),r=this.rows.get(key);
     if(!r||r.revision!==expectedRevision||!allowedGate(r.gate,gate)||updatedAt<r.updatedAt)return null;
     const next={...r,revision:r.revision+1,gate,updatedAt};this.rows.set(key,next);return clone(next);
   }
