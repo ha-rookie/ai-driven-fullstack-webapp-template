@@ -207,7 +207,12 @@ test("#394 actual Workerd records requests and invocations, repairs committed bu
       "SELECT count(*) AS n FROM example_resource_changes WHERE resource_id="+quote(write.resource)+";"))
       .flatMap((x:{results?:unknown[]})=>x.results??[]);
     expect(rows).toContainEqual({name:"metered-once",version:2});expect(rows).toContainEqual({n:1});
-    expect(await page.evaluate(async()=> (await fetch("/api/workhub/expenses",{credentials:"same-origin"})).status)).toBe(200);
+    const expenseListStatus = () => page.evaluate(async () =>
+      (await fetch("/api/workhub/expenses", { credentials: "same-origin" })).status);
+    expect(await expenseListStatus()).toBe(403);
+    await page.context().clearCookies();
+    await login(page, "aoi");
+    expect(await expenseListStatus()).toBe(200);
   }finally{
     sql("DROP TRIGGER IF EXISTS meter_fixture_fail;");
     await reader.dispose();await api.dispose();await human.close();
