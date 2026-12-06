@@ -1,3 +1,4 @@
+import {aiRenameFence} from "../../infrastructure/d1-operation-mode-store";
 import type { AgentApprovalStore, AgentApprovalRecord, AgentApprovalChange, AgentProposalSnapshot,
   AgentApprovalState } from "./agent-approval-store";
 
@@ -33,16 +34,16 @@ export type ApprovalReconciliation="not_found"|"consistent"|"binding_interrupted
   "decision_interrupted"|"execution_unconfirmed"|"workflow_mismatch";
 /** SQL CAS: no process-local lock, no automatic recovery or claim reuse. */
 export class D1AgentApprovalStore implements AgentApprovalStore {
-  constructor(private readonly db:D1Database){}
+  constructor(private readonly db:D1Database,private readonly enforceAiStop=false){}
   async create(p:AgentProposalSnapshot):Promise<boolean>{
     if(p.requesterId!==p.agent.delegatedUserId||p.agent.actorType!=="agent")throw new TypeError("Invalid proposal actor");
     const r=await this.db.prepare(`INSERT INTO ${table} (environment,id,agent_id,instance_id,client_id,
       requester_id,approver_id,scope_id,resource_id,tool_id,action,policy_version,target_version,
-      params_json,reason,expires_at,state,revision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'initializing',1)
+      params_json,reason,expires_at,state,revision) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'initializing',1 WHERE ${this.enforceAiStop?aiRenameFence("?","?"):"1"}
       ON CONFLICT(environment,id) DO NOTHING RETURNING id`)
       .bind(p.environment,p.id,p.agent.actorId,p.agent.agentInstanceId,p.agent.clientId,p.requesterId,
         p.approverId,p.scopeId,p.resourceId,p.toolId,p.action,p.policyVersion,p.targetVersion,
-        p.paramsJson,p.reason,p.expiresAt).first<{id:string}>();
+        p.paramsJson,p.reason,p.expiresAt,...(this.enforceAiStop?[p.environment,p.environment,p.agent.actorId]:[])).first<{id:string}>();
     return r!==null;
   }
   async get(environment:string,id:string):Promise<AgentApprovalRecord|null>{
@@ -86,7 +87,7 @@ export class D1AgentApprovalStore implements AgentApprovalStore {
       default:return null;
     }
     const r=await this.db.prepare(`UPDATE ${table} AS p SET ${set},revision=revision+1
-      WHERE p.environment=? AND p.id=? AND p.revision=? AND ${where} RETURNING *`)
+      WHERE p.environment=? AND p.id=? AND p.revision=? AND ${where}${this.enforceAiStop&&change.kind==="claim"?" AND "+aiRenameFence("p.environment","p.agent_id"):""} RETURNING *`)
       .bind(...args,environment,id,revision,...conditions).first<Row>();
     return r?map(r):null;
   }
