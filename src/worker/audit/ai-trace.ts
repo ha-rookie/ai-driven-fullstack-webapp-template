@@ -13,8 +13,18 @@ export type AiAuditErrorCategory = typeof AI_AUDIT_ERRORS[number];
 /** Server-owned audit metadata only. Provider/model are registered aliases;
  * task/run IDs are issued by the application, never copied from prompts,
  * provider payloads, credentials, or client-supplied correlation fields. */
+export interface AiClassificationTrace {
+  readonly phase:"start"|"finish";
+  readonly decisionId:string;
+  readonly version:number;
+  readonly threshold:number;
+  readonly route?:"auto"|"human_review"|"no_decision"|"reject";
+  readonly source?:"rule"|"provider"|"none";
+  readonly choice?:string;
+  readonly probability?:number;
+}
 export interface AiAuditTrace {
-  readonly stage:"authorization"|"proposal"|"decision"|"execution"|"provider"|"task";
+  readonly stage:"authorization"|"proposal"|"decision"|"execution"|"provider"|"task"|"classification";
   readonly agentId:string;
   readonly agentInstanceId:string;
   readonly clientId:string;
@@ -33,6 +43,7 @@ export interface AiAuditTrace {
   readonly latencyMs?:number;
   readonly inputUnits?:number;
   readonly outputUnits?:number;
+  readonly classification?:AiClassificationTrace;
 }
 const errors=new Set<string>(AI_AUDIT_ERRORS);
 export function isAiAuditErrorCategory(value:unknown):value is AiAuditErrorCategory {
@@ -60,7 +71,7 @@ export function projectAiAuditTrace(raw:unknown,actor:AuditActorIdentity|undefin
     };
     const stage=get("stage"),agentId=get("agentId"),agentInstanceId=get("agentInstanceId"),
       clientId=get("clientId"),delegatedUserId=get("delegatedUserId"),toolId=get("toolId"),operation=get("operation");
-    if(!enumOf(stage,["authorization","proposal","decision","execution","provider","task"] as const)||
+    if(!enumOf(stage,["authorization","proposal","decision","execution","provider","task","classification"] as const)||
       !id(agentId)||!id(agentInstanceId)||!id(clientId)||!id(delegatedUserId)||!id(toolId)||!id(operation))return undefined;
     const approvalId=get("approvalId"),approverId=get("approverId"),approvalOutcome=get("approvalOutcome"),
       risk=get("risk"),providerId=get("providerId"),modelId=get("modelId"),taskId=get("taskId"),runId=get("runId"),
@@ -83,6 +94,42 @@ export function projectAiAuditTrace(raw:unknown,actor:AuditActorIdentity|undefin
         stage==="decision"&&!enumOf(approvalOutcome,["approved","rejected","revision_required"] as const)||
         stage==="execution"&&approvalOutcome!=="approved"))return undefined;
     }
+    const classification=get("classification");
+    let classificationView:AiClassificationTrace|undefined;
+    if(stage==="classification"){
+      if(!id(runId)||risk===undefined||!classification||typeof classification!=="object"||
+        (Object.getPrototypeOf(classification)!==Object.prototype&&Object.getPrototypeOf(classification)!==null)||
+        approvalId!==undefined||approverId!==undefined||approvalOutcome!==undefined)return undefined;
+      const field=(key:string):unknown=>{
+        const d=Object.getOwnPropertyDescriptor(classification,key);
+        if(d&&!Object.hasOwn(d,"value"))throw new TypeError("invalid classification trace");
+        return d?.value;
+      };
+      const phase=field("phase"),decisionId=field("decisionId"),version=field("version"),threshold=field("threshold"),
+        route=field("route"),source=field("source"),choice=field("choice"),probability=field("probability");
+      const fraction=(v:unknown):v is number=>typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=1;
+      if(!enumOf(phase,["start","finish"] as const)||!id(decisionId)||!boundedInt(version,2147483647)||
+        version===0||!fraction(threshold))return undefined;
+      if(phase==="start"){
+        if(outcome!=="success"||[route,source,choice,probability,providerId,modelId,latencyMs].some(v=>v!==undefined))return undefined;
+      }else{
+        if(!enumOf(route,["auto","human_review","no_decision","reject"] as const)||
+          !enumOf(source,["rule","provider","none"] as const)||
+          latencyMs===undefined||
+          (choice!==undefined&&!id(choice))||(probability!==undefined&&!fraction(probability))||
+          (probability!==undefined&&choice===undefined)||
+          (route==="auto"&&(risk!=="read"||choice===undefined))||
+          (source==="provider"&&(!id(providerId)||!id(modelId)||!id(choice)||!fraction(probability)||
+            (route!=="auto"&&route!=="human_review")))||
+          (source==="rule"&&(providerId!==undefined||probability!==undefined||route==="no_decision"))||
+          (source==="none"&&(choice!==undefined||probability!==undefined||route!=="no_decision"))||
+          ((route==="reject"||route==="no_decision")!== (outcome==="failure")))return undefined;
+      }
+      classificationView={phase,decisionId,version,threshold,
+        ...(route!==undefined?{route:route as AiClassificationTrace["route"]}:{}),
+        ...(source!==undefined?{source:source as AiClassificationTrace["source"]}:{}),
+        ...(id(choice)?{choice}:{}),...(fraction(probability)?{probability}:{})};
+    }else if(classification!==undefined)return undefined;
     if(stage==="decision"){
       if(actor.actorType!=="human"||actor.actorId!==approverId)return undefined;
     }else{
@@ -98,6 +145,7 @@ export function projectAiAuditTrace(raw:unknown,actor:AuditActorIdentity|undefin
       ...(isAiAuditErrorCategory(errorCategory)?{errorCategory}:{}),
       ...(boundedInt(latencyMs,86400000)?{latencyMs}:{}),
       ...(boundedInt(inputUnits,1000000000)?{inputUnits}:{}),
-      ...(boundedInt(outputUnits,1000000000)?{outputUnits}:{})};
+      ...(boundedInt(outputUnits,1000000000)?{outputUnits}:{}),
+      ...(classificationView?{classification:classificationView}:{})};
   }catch{return undefined;}
 }
