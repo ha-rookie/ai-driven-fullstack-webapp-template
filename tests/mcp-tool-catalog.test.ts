@@ -6,6 +6,8 @@ import {generateSessionToken,hashSessionToken} from "../src/worker/auth";
 import {createLocalMcpToolCatalog,type LocalMcpEnv} from "../src/worker/authorization/mcp-tool-catalog";
 import {handleLocalDecisionTriageApi,triageAction,triageScopeId} from "../src/worker/decision-triage-api";
 import type {AuditEvent} from "../src/worker/audit/types";
+import {handleLocalMcpHttp} from "../src/worker/mcp-http";
+import {createRequestContext} from "../src/worker/audit/request-context";
 
 const path="/api/local/mcp",url="http://localhost"+path;
 const context={requestId:"mcp-request-1",method:"POST",path};
@@ -120,4 +122,55 @@ test("#273 actual shared triage call uses existing resource guard, stop, quota, 
     assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM usage_ledger").get()?.n,4);
     assert.equal(f.sqlite.prepare("SELECT version FROM example_resources").get()?.version,1);
   }finally{f.sqlite.close();}
+});
+
+test("#273 official SDK client negotiates and invokes actual Local MCP HTTP transport with fresh grants",async()=>{
+  const f=await fixture();
+  const {Client,StreamableHTTPClientTransport}=await import("@modelcontextprotocol/client");
+  const client=new Client({name:"local-fixture",version:"1.0.0"});
+  let seq=0;
+  const transport=new StreamableHTTPClientTransport(new URL(url),{
+    requestInit:{headers:{authorization:"Bearer "+f.token}},
+    fetch:async(address,init)=>{
+      const incoming=new Request(address,init);
+      const headers=new Headers(incoming.headers);headers.set("host",new URL(incoming.url).host);
+      const request=new Request(incoming,{headers});
+      const result=await handleLocalMcpHttp(request,f.env,createRequestContext(request,()=>"sdk-fixture-"+(++seq)),f.audit);
+      if(!result)throw Error("route missing");
+      return result;
+    },
+  });
+  try{
+    await client.connect(transport);
+    const tools=await client.listTools();
+    assert.deepEqual(tools.tools.map(t=>t.name),[triageAction.toolId]);
+    assert.equal(tools.tools[0].annotations?.readOnlyHint,true);
+    const result=await client.callTool({name:triageAction.toolId,arguments:input}) as {
+      isError?:boolean;structuredContent?:{choice?:string}};
+    assert.notEqual(result.isError,true);
+    assert.equal(result.structuredContent?.choice,"incident");
+    assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM usage_ledger").get()?.n,2);
+    assert.equal(f.sqlite.prepare("SELECT version FROM example_resources").get()?.version,1);
+    f.sqlite.exec("UPDATE agent_clients SET grants_json='[]'");
+    assert.deepEqual((await client.listTools()).tools,[]);
+    await assert.rejects(async()=>{
+      const r=await client.callTool({name:triageAction.toolId,arguments:input}) as {isError?:boolean};
+      if(r.isError)throw Error("tool denied");
+    });
+    assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM usage_ledger").get()?.n,2);
+  }finally{await client.close();f.sqlite.close();}
+});
+
+test("#273 HTTP mount denies disabled and unsafe requests without accessing D1",async()=>{
+  const DB={prepare(){throw Error("unexpected D1 access");}} as unknown as D1Database;
+  const env:LocalMcpEnv={DB,RUNTIME_ENVIRONMENT:"local",WORKHUB_MCP_ENABLED:"true"};
+  const post=(headers:Record<string,string>={})=>new Request(url,{method:"POST",headers:{host:"localhost",...headers}});
+  const run=(r:Request,e:LocalMcpEnv=env)=>handleLocalMcpHttp(r,e,context,{write:()=>{}});
+  assert.equal((await run(post(),{...env,WORKHUB_MCP_ENABLED:undefined}))?.status,404);
+  assert.equal((await run(post(),{...env,RUNTIME_ENVIRONMENT:"production"}))?.status,404);
+  assert.equal((await run(post({host:"example.invalid"})))?.status,403);
+  assert.equal((await run(post({cookie:"fixture"})))?.status,403);
+  assert.equal((await run(post({origin:"https://example.invalid"})))?.status,403);
+  assert.equal((await run(new Request(url)))?.status,405);
+  assert.equal(await run(new Request("http://localhost/api/health")),null);
 });
