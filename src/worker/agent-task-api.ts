@@ -92,6 +92,7 @@ export async function handleLocalAgentTaskApi(request:Request,
     switch(m![2]){
       case "bind":return quota.finish(json(await service.bindApproval(taskId,revision,cmd.approvalId!,deps,ctx)),true);
       case "execute":{
+        quota.setExecutionReference({kind:"task",id:taskId,revision});
         const result=await service.executeApproved(taskId,revision,deps,ctx);
         return quota.finish(json(result),result.status==="completed"||!result.released);
       }

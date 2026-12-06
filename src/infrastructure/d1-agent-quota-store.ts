@@ -7,6 +7,26 @@ const int=(v:unknown,min:number,max:number):v is number=>typeof v==="number"&&Nu
 const hash=(v:string)=>/^[0-9a-f]{64}$/u.test(v);
 const safeLease=(l:QuotaLease)=>/^[A-Za-z0-9._:-]{1,128}$/u.test(l.id)&&hash(l.ownerKey)&&int(l.expiresAtMs,1,Number.MAX_SAFE_INTEGER);
 const maxRows=100000;
+export type QuotaExecutionReference={readonly kind:"task"|"approval";readonly id:string;readonly revision:number};
+type ExecutionOwner={actorId:string;agentInstanceId:string;clientId:string;delegatedUserId:string};
+export type UnresolvedQuota={leaseId:string;expiresAtMs:number;kind:"task"|"approval"|null;executionId:string|null;revision:number|null;recoverable:boolean};
+const safeId=(v:string)=>/^[A-Za-z0-9._:-]{1,128}$/u.test(v);
+// Exact immutable linkage, no inference from a similar request or expired job.
+// Only successful terminal effects are eligible. Unknown remains held.
+const terminalEvidence=`(
+  (q.execution_kind='approval' AND EXISTS(SELECT 1 FROM agent_approval_proposals p
+    WHERE p.environment=q.environment AND p.id=q.execution_id AND p.state='executed' AND p.revision=q.execution_revision+2))
+  OR (q.execution_kind='task' AND EXISTS(SELECT 1 FROM agent_tasks t
+    JOIN async_job_runs j ON j.environment=t.environment AND j.job_id=t.run_id
+      AND j.idempotency_key=t.submission_key AND j.payload_fingerprint=t.fingerprint AND j.job_type='agent.task'
+    JOIN agent_approval_proposals p ON p.environment=t.environment AND p.id=t.approval_id
+      AND p.agent_id=t.agent_id AND p.instance_id=t.instance_id AND p.client_id=t.client_id
+      AND p.requester_id=t.requester_id AND p.scope_id=t.scope_id AND p.resource_id=t.resource_id
+      AND p.tool_id=t.tool_id AND p.action=t.action
+    WHERE t.environment=q.environment AND t.task_id=q.execution_id AND t.revision=q.execution_revision+1
+      AND t.gate='released' AND j.state='completed' AND j.completed_at IS NOT NULL
+      AND j.lease_token IS NULL AND j.lease_expires_at IS NULL AND p.state='executed'))
+)`;
 /** Local shared D1 implementation. Unsettled leases never silently expire
  * into new capacity. A deadline is a fence, not cancellation or recovery.
  * Unresolved effects require reconciliation, not replay. */
@@ -81,6 +101,48 @@ export class D1AgentQuotaStore implements AgentQuotaStore{
       int(blocked.retryAtMs,nowMs+1,nowMs+86400000))
       return {kind:"reject",dimension:blocked.dimension,reason:blocked.reason,retryAtMs:blocked.retryAtMs};
     throw Error("quota reservation unavailable");
+  }
+  /** Called only by a trusted, already authorized admission gate before execution. */
+  async bindExecution(lease:QuotaLease,ref:QuotaExecutionReference,actor:ExecutionOwner,scope:string):Promise<void>{
+    if(!safeLease(lease)||!safeId(ref.id)||!int(ref.revision,1,Number.MAX_SAFE_INTEGER-2)||
+      ![actor.actorId,actor.agentInstanceId,actor.clientId,actor.delegatedUserId,scope].every(safeId)||
+      (ref.kind!=="task"&&ref.kind!=="approval"))throw Error("invalid execution reference");
+    const table=ref.kind==="task"?"agent_tasks":"agent_approval_proposals";
+    const id=ref.kind==="task"?"task_id":"id";
+    const eligible=ref.kind==="task"?"x.gate='waiting_approval' AND x.approval_id IS NOT NULL":"x.state='approved'";
+    const result=await this.db.prepare(`UPDATE agent_quota_reservations AS q SET execution_kind=?,execution_id=?,execution_revision=?
+      WHERE q.environment=? AND q.lease_id=? AND q.owner_key=? AND q.lease_expires_at_ms=? AND q.released=0
+      AND q.execution_kind IS NULL AND q.lease_expires_at_ms>${nowSql}
+      AND EXISTS(SELECT 1 FROM ${table} x WHERE x.environment=q.environment AND x.${id}=? AND x.revision=?
+      AND x.agent_id=? AND x.instance_id=? AND x.client_id=? AND x.requester_id=? AND x.scope_id=?
+      AND x.tool_id='example_resource.rename' AND x.action='example_resource:write' AND ${eligible})
+      RETURNING lease_id AS id`).bind(ref.kind,ref.id,ref.revision,this.environment,lease.id,lease.ownerKey,lease.expiresAtMs,
+      ref.id,ref.revision,actor.actorId,actor.agentInstanceId,actor.clientId,actor.delegatedUserId,scope).first<{id:string}>();
+    if(result?.id!==lease.id)throw Error("execution binding unavailable");
+  }
+  async unresolved():Promise<UnresolvedQuota[]>{
+    const r=await this.db.prepare(`SELECT q.lease_id AS leaseId,q.lease_expires_at_ms AS expiresAtMs,
+      q.execution_kind AS kind,q.execution_id AS executionId,q.execution_revision AS revision,
+      CASE WHEN ${terminalEvidence} THEN 1 ELSE 0 END AS recoverable
+      FROM agent_quota_reservations q WHERE q.environment=? AND q.released=0 AND q.lease_expires_at_ms<=${nowSql}
+      ORDER BY recoverable DESC,q.lease_expires_at_ms,q.lease_id LIMIT 25`).bind(this.environment).all<Omit<UnresolvedQuota,"recoverable">&{recoverable:number}>();
+    if(!r.success||!r.results)throw Error("quota inspection unavailable");
+    return r.results.map(x=>({...x,recoverable:x.recoverable===1}));
+  }
+  /** Same transaction as existing durable audit. No client-provided evidence,
+   * force release or job mutation. Audit statement must abort on zero changes. */
+  async reconcile(input:{leaseId:string;expectedExpiresAtMs:number;actorId:string;scopeId:string},audit:D1PreparedStatement):Promise<void>{
+    if(!safeId(input.leaseId)||!int(input.expectedExpiresAtMs,1,Number.MAX_SAFE_INTEGER)||
+      !safeId(input.actorId)||!safeId(input.scopeId))throw Error("invalid reconciliation command");
+    const change=this.db.prepare(`UPDATE agent_quota_reservations AS q SET released=1
+      WHERE q.environment=? AND q.lease_id=? AND q.lease_expires_at_ms=? AND q.released=0
+      AND q.lease_expires_at_ms<=${nowSql} AND ${terminalEvidence}
+      AND EXISTS(SELECT 1 FROM operation_modes m WHERE m.environment=q.environment AND m.mode='normal')
+      AND EXISTS(SELECT 1 FROM users u JOIN scope_memberships m ON m.user_id=u.id
+        WHERE u.id=? AND u.status='active' AND m.scope_id=? AND m.role='system_admin')`)
+      .bind(this.environment,input.leaseId,input.expectedExpiresAtMs,input.actorId,input.scopeId);
+    const results=await this.db.batch([change,audit]);
+    if(results.length!==2||results.some(r=>!r.success||r.meta.changes!==1))throw Error("reconciliation unconfirmed");
   }
   async release(lease:QuotaLease,nowMs:number):Promise<QuotaReleaseResult>{
     await this.time(nowMs);if(!safeLease(lease))throw Error("invalid quota lease");

@@ -20,7 +20,7 @@ function fixture(readGrant=true){
     "INSERT INTO agent_credentials VALUES('local',"+quote(hash)+","+quote(connection)+","+(Date.now()+600000)+",'active',"+quote(grants)+");");
   return {resource,connection,token,agent,client};
 }
-const login=async(page:Page,id:"aoi"|"ren")=>{
+const login=async(page:Page,id:"aoi"|"ren"|"kai")=>{
   await page.goto("/");
   await page.getByRole("textbox",{name:"ユーザーID",exact:true}).fill(id);
   await page.getByLabel("パスワード",{exact:true}).fill("Workhub-Demo-2026!");
@@ -69,5 +69,80 @@ test("#393 actual Workerd durable rolling quota, audited 429 and ordinary busine
     await api.dispose();await other.dispose();await write.dispose();
     sql("UPDATE agent_connections SET consent_active=0 WHERE environment='local' AND id IN ("+
       [a.connection,b.connection,writer.connection].map(quote).join(",")+")");
+  }
+});
+
+test("#393 actual Workerd recover a proven completed task lease without replay",async({page,browser,playwright,baseURL})=>{
+  test.setTimeout(240000);
+  const f=fixture(false),api=await playwright.request.newContext({baseURL,extraHTTPHeaders:{authorization:"Bearer "+f.token}});
+  const human=await browser.newContext({baseURL}),approver=await human.newPage();
+  const taskPath="/api/local/agent-tasks",approval="/api/local/agent-approvals",manage="/api/admin/ai-control";
+  const target={scopeId:"workhub-company",resourceId:f.resource};
+  type Held={leaseId:string;expiresAtMs:number;executionId:string|null;recoverable:boolean};
+  const list=async(p:Page)=>p.evaluate(async(path)=>{
+    const r=await fetch(path+"?quota=unresolved",{credentials:"same-origin"});
+    return {status:r.status,body:await r.json()};
+  },manage);
+  const reconcile=async(p:Page,held:Held,csrf=true)=>p.evaluate(async({path,held,csrf})=>{
+    const headers:Record<string,string>={"content-type":"application/json"};
+    if(csrf){const r=await fetch("/api/auth/csrf",{credentials:"same-origin"});
+      headers["x-csrf-token"]=(await r.json() as {csrfToken:string}).csrfToken;}
+    const r=await fetch(path,{method:"PATCH",credentials:"same-origin",headers,body:JSON.stringify({
+      key:"quota_reconcile",leaseId:held.leaseId,expectedExpiresAtMs:held.expiresAtMs,
+      targetEnvironment:"local",reason:"synthetic terminal job recovery"})});
+    return r.status;
+  },{path:manage,held,csrf});
+  try{
+    const t=await api.post(taskPath,{data:{...target,submissionKey:"reconcile-fixture"}});
+    expect(t.status()).toBe(200);const task=await t.json() as {taskId:string;revision:number};
+    const p=await api.post(approval+"/propose",{data:{...target,expectedTargetVersion:1,
+      paramsJson:'{"name":"reconciled-once"}',reason:"synthetic reconciliation fixture"}});
+    expect(p.status()).toBe(200);const proposal=await p.json() as {id:string};
+    const bind=await api.post(taskPath+"/"+task.taskId+"/bind",{data:{expectedRevision:task.revision,approvalId:proposal.id}});
+    expect(bind.status()).toBe(200);const linked=await bind.json() as {revision:number};
+    await login(approver,"ren");
+    const panel=approver.locator("#workhub-agent-approvals");
+    await panel.getByRole("button",{name:"承認一覧を開く"}).click();
+    const card=panel.getByRole("article",{name:"AI操作 "+f.resource}).filter({hasText:'"reconciled-once"'});
+    await card.getByRole("button",{name:"承認する"}).click();
+    await panel.getByRole("button",{name:"決裁を確定する"}).click();
+    await expect(card.getByText("承認済み",{exact:true})).toBeVisible();
+    sql("CREATE TRIGGER quota_fixture_release_failure BEFORE UPDATE OF released ON agent_quota_reservations WHEN NEW.released=1 AND OLD.execution_id="+quote(task.taskId)+" BEGIN SELECT RAISE(ABORT,'fixture release failure'); END;");
+    try{
+      const executed=await api.post(taskPath+"/"+task.taskId+"/execute",{data:{expectedRevision:linked.revision}});
+      expect(executed.status()).toBe(503);
+    }finally{sql("DROP TRIGGER IF EXISTS quota_fixture_release_failure");}
+    const completed=await api.get(taskPath+"/"+task.taskId);
+    expect(completed.status()).toBe(200);expect((await completed.json()).status).toBe("completed");
+    sql("UPDATE agent_quota_reservations SET lease_expires_at_ms="+(Date.now()-1000)+" WHERE execution_id="+quote(task.taskId)+" AND released=0;");
+    await login(page,"kai");
+    const unresolved=await list(page);expect(unresolved.status).toBe(200);
+    const held=(unresolved.body.items as Held[]).find(x=>x.executionId===task.taskId);
+    expect(held?.recoverable).toBe(true);if(!held)throw Error("missing held lease");
+    expect(JSON.stringify(held)).not.toContain("ownerKey");
+    expect((await list(approver)).status).toBe(403);
+    expect(await reconcile(page,held,false)).toBe(403);
+    expect(await reconcile(page,{...held,expiresAtMs:held.expiresAtMs-1})).toBe(503);
+    sql("CREATE TRIGGER quota_fixture_reconcile_audit BEFORE INSERT ON durable_audit_events WHEN NEW.action='ai_control.quota_reconcile' AND NEW.resource_id="+quote(held.leaseId)+" BEGIN SELECT RAISE(ABORT,'fixture audit failure'); END;");
+    try{
+      expect(await reconcile(page,held)).toBe(503);
+      expect((await list(page)).body.items).toContainEqual(held);
+    }finally{sql("DROP TRIGGER IF EXISTS quota_fixture_reconcile_audit");}
+    expect(await reconcile(page,held)).toBe(200);
+    expect((await list(page)).body.items).not.toContainEqual(held);
+    expect(await reconcile(page,held)).toBe(503);
+    expect((await api.post(taskPath+"/"+task.taskId+"/execute",{data:{expectedRevision:linked.revision}})).status()).toBe(409);
+    const rows=JSON.parse(sql("SELECT name,version FROM example_resources WHERE id="+quote(f.resource)+";"+
+      "SELECT action,actor_id,record_json FROM durable_audit_events WHERE action='ai_control.quota_reconcile' AND resource_id="+quote(held.leaseId)+";"))
+      .flatMap((x:{results?:unknown[]})=>x.results??[]);
+    expect(rows).toContainEqual({name:"reconciled-once",version:2});
+    const receipts=rows.filter((x:{record_json?:string})=>x.record_json);
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0].actor_id).toBe("workhub-demo-kai");
+    expect(JSON.parse(receipts[0].record_json).reason).toBe("synthetic terminal job recovery");
+  }finally{
+    sql("DROP TRIGGER IF EXISTS quota_fixture_release_failure;DROP TRIGGER IF EXISTS quota_fixture_reconcile_audit;");
+    await api.dispose();await human.close();
+    sql("UPDATE agent_connections SET consent_active=0 WHERE environment='local' AND id="+quote(f.connection));
   }
 });
