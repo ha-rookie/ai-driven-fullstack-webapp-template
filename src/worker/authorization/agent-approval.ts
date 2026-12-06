@@ -1,3 +1,4 @@
+import type {AiEffectGate} from "./ai-operation-control";
 import { authorizeActorAction, type ActorActionDefinition, type ActorGuardDependencies,
   type ActorResourceInput } from "./actor-guard";
 import { writeAuditSafely } from "../audit/audit-logger";
@@ -55,7 +56,8 @@ export interface AgentApprovalOptions {
   /** Trusted business adapter MUST enforce expected target version atomically
    * with mutation, operation mode and existing #38 idempotency using executionKey.
    * Never use request-supplied params or refresh the expected version. */
-  readonly execute:(fixed:Readonly<AgentProposalSnapshot>,executionKey:string)=>Promise<void>;
+  readonly execute:(fixed:Readonly<AgentProposalSnapshot>,executionKey:string,beforeEffect?:()=>Promise<void>)=>Promise<void>;
+  readonly aiEffectGate?:AiEffectGate;
 }
 
 /** Server-only composition, not a public route or a new workflow engine.
@@ -165,6 +167,7 @@ export class AgentApprovalService {
       action:d.action.action,policyVersion:d.policyVersion,targetVersion:expectedTargetVersion,
       paramsJson,reason,expiresAt};
     await this.currentTarget(p);
+    await this.options.aiEffectGate?.(target,"start",actor,deps,ctx);
     if(!await this.options.store.create(p))return fail("conflict");
     const saved=await this.require(id);
     const workflow=await this.workflow(p).start({submissionKey:id,resourceType:workflowKey,resourceId:id,
@@ -223,6 +226,7 @@ export class AgentApprovalService {
     await this.currentTarget(p);
     const w=await this.boundWorkflow(p);
     if(w.state!=="completed"||w.version!==2)return fail("approval_required");
+    await this.options.aiEffectGate?.(inputOf(p),"execute",p.agent,deps,ctx);
     claimed=await this.advance(p,{kind:"claim",now:this.now()});
     }catch(error){
       this.audit(deps,ctx,p,actor,"agent_approval.execute","failure",
@@ -241,7 +245,9 @@ export class AgentApprovalService {
         requesterId:p.requesterId,approverId:p.approverId,scopeId:p.scopeId,resourceId:p.resourceId,
         toolId:p.toolId,action:p.action,policyVersion:p.policyVersion,targetVersion:p.targetVersion,
         paramsJson:p.paramsJson,reason:p.reason,expiresAt:p.expiresAt});
-      await this.options.execute(fixed,"agent-approval:"+p.id);
+      const beforeEffect=async()=>{await this.options.aiEffectGate?.(inputOf(p),"execute",p.agent,deps,ctx);};
+      await beforeEffect();
+      await this.options.execute(fixed,"agent-approval:"+p.id,beforeEffect);
       const result=await this.advance(claimed,{kind:"success"});
       this.audit(deps,ctx,p,actor,"agent_approval.execute","success");
       return result;

@@ -1,6 +1,6 @@
 import {
   createEnvironmentFeatureFlagProvider,defineFeatureFlags,toFeatureFlagSettingKey,
-  type RuntimeConfigReader,type RuntimeEnvironment,
+  RuntimeConfigReader,type RuntimeEnvironment,
 } from "../../shared/runtime";
 import {authorizeActorAction,type ActorActionDefinition,type ActorGuardDependencies,type ActorResourceInput} from "./actor-guard";
 import type {AuditActorIdentity,RequestContext} from "../audit/types";
@@ -81,6 +81,27 @@ export function createAiOperationControl(options:AiOperationControlOptions){
         }
         return {allowed:true,actor:auth.actor};
       }catch{return denied("unavailable");}
+    },
+  };
+}
+
+/** Trusted service hook; the existing service still owns authorization and CAS. */
+export type AiEffectGate=(target:ActorResourceInput,stage:"start"|"execute",
+  actor:AgentIdentity,deps:ActorGuardDependencies,ctx:RequestContext)=>Promise<void>;
+export const sameAiAgent=(a:AgentIdentity,b:AgentIdentity)=>
+  a.actorId===b.actorId&&a.agentInstanceId===b.agentInstanceId&&a.clientId===b.clientId&&a.delegatedUserId===b.delegatedUserId;
+
+/** Read only fixed known settings from trusted Worker bindings, never secrets or request fields. */
+export function createLocalAiBoundary(env:object,operationMode:Pick<OperationModeGuard,"check">,request:Request){
+  return {
+    async check(tool:AiControlTool,stage:AiControlStage,target:ActorResourceInput,deps:ActorGuardDependencies,ctx:RequestContext){
+      const settings:Record<string,string|undefined>={};
+      for(const flag of Object.keys(flags)){
+        const key=toFeatureFlagSettingKey("local",flag),value:unknown=Reflect.get(env,key);
+        if(value!==undefined)settings[key]=typeof value==="string"?value:"invalid";
+      }
+      return createAiOperationControl({environment:"local",config:new RuntimeConfigReader({settings}),operationMode})
+        .check(request,tool,stage,target,deps,ctx);
     },
   };
 }

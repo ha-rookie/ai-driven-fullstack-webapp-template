@@ -19,7 +19,7 @@ export function createApprovedRenameAdapter(db:D1Database,now:()=>number){
     loadTargetVersion:async(target:{scopeId:string;resourceId:string})=>
       await findExampleResourceScopeId(db,target.resourceId)===target.scopeId
         ?(await loadExampleResource(db,target.resourceId))?.version??null:null,
-    execute:async(p:Readonly<AgentProposalSnapshot>,executionKey:string):Promise<void>=>{
+    execute:async(p:Readonly<AgentProposalSnapshot>,executionKey:string,beforeEffect?:()=>Promise<void>):Promise<void>=>{
       if(p.action!==approvedRenameAction||p.toolId!=="example_resource.rename"||
         executionKey!=="agent-approval:"+p.id||p.agent.delegatedUserId!==p.requesterId)
         throw new Error("invalid_approved_rename");
@@ -37,6 +37,7 @@ export function createApprovedRenameAdapter(db:D1Database,now:()=>number){
       if(created.kind!=="created")throw new Error("approval_idempotency_conflict");
       // A failure after reservation is never replayed automatically. The approval
       // service records unknown; the idempotency reservation remains evidence.
+      await beforeEffect?.();
       const mutationTime=now();
       if(!Number.isSafeInteger(mutationTime)||mutationTime<at||mutationTime>=p.expiresAt)
         throw new Error("approval_expired");

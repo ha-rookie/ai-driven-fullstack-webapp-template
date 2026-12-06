@@ -6,6 +6,7 @@ import { D1AgentApprovalStore, AgentApprovalService,type ActorActionDefinition,t
   type ActorGrant,type ResolvedActor } from "../src/worker/authorization";
 import { D1WorkflowStore } from "../src/worker/workflow/d1-store";
 import { createApprovedRenameAdapter,approvedRenameAction,validApprovedRenameParams } from "../src/worker/authorization/agent-approved-rename";
+import type {AiEffectGate} from "../src/worker/authorization/ai-operation-control";
 import {createLocalApprovedTask} from "../src/worker/agent-task/local-approved-task";
 import {D1AgentTaskStore} from "../src/worker/agent-task/d1-store";
 import {D1DurableAuditStore} from "../src/worker/audit/durable-audit-store";
@@ -55,12 +56,12 @@ function fixture(){
     loadMembership:async(userId,scopeId)=>({userId,scopeId,role:userId==="user-a"?"editor":"reviewer"}),
     loadResourceAccess:async(_a,t)=>({scopeId:t.scopeId,allowed:true}),loadEgressGrants:async()=>[grant],
     audit:{write:()=>{}}};
-  const make=()=>new AgentApprovalService({environment:"test",
+  const make=(aiEffectGate?:AiEffectGate)=>new AgentApprovalService({environment:"test",
     definition:{risk:"write",policyVersion:1,action,humanDecision,validateParams:validApprovedRenameParams},
     store:new D1AgentApprovalStore(db),workflowStore:new D1WorkflowStore(db),mutationGate:{assertMutationAllowed:()=>{}},
     now:()=>now,generateId:()=>"id-"+(++ids),ttlMs:2000,resolveApprover:async()=>"reviewer-a",
-    loadTargetVersion:adapter.loadTargetVersion,execute:async(p,k)=>{calls++;await adapter.execute(p,k);}});
-  const makeTask=()=>createLocalApprovedTask({db,environment:"test",definition:{risk:"write",policyVersion:1,action,humanDecision,validateParams:validApprovedRenameParams},
+    aiEffectGate,loadTargetVersion:adapter.loadTargetVersion,execute:async(p,k,beforeEffect)=>{calls++;await adapter.execute(p,k,beforeEffect);}});
+  const makeTask=(aiEffectGate?:AiEffectGate)=>createLocalApprovedTask({aiEffectGate,db,environment:"test",definition:{risk:"write",policyVersion:1,action,humanDecision,validateParams:validApprovedRenameParams},
     mutationGate:{assertMutationAllowed:()=>{}},now:()=>now,generateId:()=>"id-"+(++ids),ttlMs:2000,resolveApprover:async()=>"reviewer-a"});
   const approve=async()=>{const service=make();const p=await service.propose(command,deps,ctx);
     actor={type:"human",userId:"reviewer-a",status:"active"};
@@ -143,5 +144,55 @@ test("#281 completion failure after business CAS never replays approved mutation
     await assert.rejects(f.makeTask().executeApproved(t.taskId,result.revision,f.deps,ctx),/conflict/);
     assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM example_resource_changes").get()?.n,1);
     assert.equal(f.sqlite.prepare("SELECT state FROM idempotency_records").get()?.state,"in_progress");
+  }finally{f.sqlite.close();}
+});
+
+test("#282 stopped task/proposal admission and release preserve waiting state and authorized cleanup",async()=>{
+  const f=fixture();try{
+    let stopped=true;
+    const gate:AiEffectGate=async()=>{if(stopped)throw Error("ai stopped");};
+    const tasks=f.makeTask(gate),approvals=f.make(gate);
+    await assert.rejects(tasks.create(input,f.deps,ctx),/ai stopped/);
+    await assert.rejects(approvals.propose(command,f.deps,ctx),/ai stopped/);
+    assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM agent_tasks").get()?.n,0);
+    assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM agent_approval_proposals").get()?.n,0);
+    stopped=false;
+    const p=await approvals.propose(command,f.deps,ctx);
+    const t=await tasks.create(input,f.deps,ctx),l=await tasks.bindApproval(t.taskId,t.revision,p.id,f.deps,ctx);
+    stopped=true;
+    f.human();const approved=await approvals.decide(p.id,p.revision,"approve",f.deps,ctx);f.agent();
+    await assert.rejects(tasks.executeApproved(t.taskId,l.revision,f.deps,ctx),/ai stopped/);
+    await assert.rejects(approvals.execute(approved.id,approved.revision,f.deps,ctx),/ai stopped/);
+    assert.equal((await tasks.get(t.taskId,f.deps,ctx)).status,"waiting_approval");
+    assert.equal((await f.store.get("test",p.id))?.state,"approved");
+    assert.equal(f.sqlite.prepare("SELECT version FROM example_resources").get()?.version,1);
+    assert.equal((await tasks.cancel(t.taskId,l.revision,f.deps,ctx)).status,"cancelled");
+    stopped=false;
+    await assert.rejects(tasks.executeApproved(t.taskId,l.revision,f.deps,ctx),/conflict/);
+  }finally{f.sqlite.close();}
+});
+test("#282 stop observed after task release prevents job effect and cannot replay",async()=>{
+  const f=fixture();try{
+    const p=await f.approve(),t=await f.makeTask().create(input,f.deps,ctx);
+    const l=await f.makeTask().bindApproval(t.taskId,t.revision,p.id,f.deps,ctx);
+    let checks=0;const gate:AiEffectGate=async(_target,stage)=>{if(stage==="execute"&&++checks>1)throw Error("ai stopped");};
+    const tasks=f.makeTask(gate);
+    const result=await tasks.executeApproved(t.taskId,l.revision,f.deps,ctx);
+    assert.equal(result.status,"failed");
+    assert.equal(f.sqlite.prepare("SELECT version FROM example_resources").get()?.version,1);
+    assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM example_resource_changes").get()?.n,0);
+    await assert.rejects(tasks.executeApproved(t.taskId,result.revision,f.deps,ctx),/conflict/);
+  }finally{f.sqlite.close();}
+});
+test("#282 stop observed at final approved rename adapter fence never mutates or replays",async()=>{
+  const f=fixture();try{
+    const p=await f.approve();
+    let checks=0;
+    const approvals=f.make(async(_target,stage)=>{if(stage==="execute"&&++checks>=3)throw Error("ai stopped");});
+    await assert.rejects(approvals.execute(p.id,p.revision,f.deps,ctx),/execution_unknown/);
+    assert.equal(f.sqlite.prepare("SELECT version FROM example_resources").get()?.version,1);
+    assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM example_resource_changes").get()?.n,0);
+    assert.equal(f.sqlite.prepare("SELECT state FROM idempotency_records").get()?.state,"in_progress");
+    await assert.rejects(f.make().execute(p.id,p.revision,f.deps,ctx),/conflict|approval_required/);
   }finally{f.sqlite.close();}
 });

@@ -13,6 +13,7 @@ export interface LocalApprovedTaskOptions{
   readonly db:D1Database;readonly environment:"local"|"test";
   readonly definition:AgentApprovalOptions["definition"];
   readonly mutationGate:AgentApprovalOptions["mutationGate"];
+  readonly aiEffectGate?:AgentApprovalOptions["aiEffectGate"];
   readonly resolveApprover:AgentApprovalOptions["resolveApprover"];
   readonly now:()=>number;readonly generateId:()=>string;readonly ttlMs:number;
 }
@@ -29,6 +30,7 @@ export function createLocalApprovedTask(options:LocalApprovedTaskOptions){
   const store=new D1AgentTaskStore(db);
   const task=new AgentTaskService({environment,definition:definition.action,store,
     jobs:new D1AsyncJobStateStore({db,environment}),approval:{store:approvalStore,service:approval},now,generateId,ttlMs,
+    aiEffectGate:options.aiEffectGate,
     read:async()=>{throw new AgentTaskError("forbidden");}});
   const sink=new D1DurableAuditStore({db,environment,clock:{now:()=>new Date(now())}});
   // Persist via the existing sink; no pretend atomicity across business/job/audit.

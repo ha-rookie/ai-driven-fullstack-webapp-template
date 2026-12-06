@@ -106,3 +106,16 @@ test("#283 local endpoint fails closed before database access for invalid runtim
   assert.equal((await handleLocalDecisionTriageApi(new Request(url,{method:"POST",headers:{cookie:"fixture",authorization:"Bearer fixture"}}),{DB},ctx,audit))?.status,403);
   assert.equal((await handleLocalDecisionTriageApi(new Request(url+"?provider=other",{method:"POST"}),{DB},ctx,audit))?.status,400);
 });
+
+test("#282 provider stop before publication discards score and audits no_decision",async()=>{
+  const events:AuditEvent[]=[];
+  const service=createAuditedDecisionService(inquiryDefinition,registry,config,{
+    ...meta,sink:{append:async e=>{events.push(e);}},authorizeProviderPublication:async()=>false});
+  const result=await service.decide(text,guards);
+  assert.equal(result.route,"no_decision");assert.equal(result.choice,undefined);
+  assert.equal(result.probability,undefined);assert.equal(result.errorCategory,"unavailable");
+  assert.equal(events[1].outcome,"failure");
+  assert.equal(events[1].aiTrace?.classification?.route,"no_decision");
+  assert.equal(events[1].aiTrace?.classification?.choice,undefined);
+  assert.ok(!JSON.stringify(events).includes(text));
+});

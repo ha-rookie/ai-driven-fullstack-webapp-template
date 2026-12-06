@@ -1,3 +1,5 @@
+import {createLocalAiBoundary,sameAiAgent} from "./authorization/ai-operation-control";
+import {AIProviderError} from "../server/ai/provider";
 import {D1AgentRegistry,isCurrentAgent,registeredAgentDependencies,authorizeActorAction,
   type ActorActionDefinition,type ActorGuardDependencies} from "./authorization";
 import {D1OperationModeStore} from "../infrastructure/d1-operation-mode-store";
@@ -63,19 +65,29 @@ export async function handleLocalDecisionTriageApi(request:Request,
     const auth=await authorizeActorAction(resource,triageAction,deps,ctx);
     if(!auth.allowed||auth.actor.actorType!=="agent")return error(rid,403,"forbidden");
     const actor=auth.actor;
+    const control=createLocalAiBoundary(env,mode,request);
+    const check=async(stage:"start"|"provider_invoke"|"provider_publish")=>{
+      const current=await control.check("workhub.inquiry.classify",stage,resource,deps,ctx);
+      return current.allowed&&sameAiAgent(actor,current.actor);
+    };
     const authorize=async()=>{
-      if(!(await mode.check(request)).allowed)return false;
-      const current=await authorizeActorAction(resource,triageAction,deps,ctx);
-      return current.allowed&&current.actor.actorType==="agent"&&current.actor.actorId===actor.actorId&&
-        current.actor.agentInstanceId===actor.agentInstanceId&&current.actor.clientId===actor.clientId&&
-        current.actor.delegatedUserId===actor.delegatedUserId;
+      return check("start");
     };
     const enabled=env.WORKHUB_DECISION_PROVIDER_MODE===undefined||env.WORKHUB_DECISION_PROVIDER_MODE==="local";
-    const service=createAuditedDecisionService(inquiryDefinition,{[localInquiryProviderId]:createLocalInquiryProvider},
+    const service=createAuditedDecisionService(inquiryDefinition,{[localInquiryProviderId]:()=>{
+      const adapter=createLocalInquiryProvider();
+      return {decide:async(r,signal)=>{
+        if(!(await check("provider_invoke")))throw new AIProviderError("unavailable");
+        if(signal.aborted)throw new AIProviderError("timeout");
+        return adapter.decide(r,signal);
+      }};
+    }},
       enabled?{provider:localInquiryProviderId,model:localInquiryModelId,timeoutMs:1000}:{},
-      {sink,request:ctx,actor,...resource,toolId:triageAction.toolId,operation:triageAction.action});
+      {sink,request:ctx,actor,...resource,toolId:triageAction.toolId,operation:triageAction.action,
+        authorizeProviderPublication:()=>check("provider_publish")});
     const result=await service.decide(input.text,{authorize,rule:()=>inquirySafetyRule(input.text)});
     if(result.route==="reject")return error(rid,403,"forbidden");
+    if(result.source==="provider"&&!(await check("provider_publish")))return error(rid,503,"classification_unavailable");
     return noStore(Response.json(result));
   }catch{return error(rid,503,"classification_unavailable");}
 }
