@@ -38,8 +38,12 @@ export function createLocalApprovedTask(options:LocalApprovedTaskOptions){
       if(e.action.startsWith("agent_task.")||e.action.startsWith("agent_approval.")||e.action==="actor.authorize")events.push(e);
       try{deps.audit.write(e);}catch{/* best-effort secondary logger */}
     }}};
-    try{return await fn(wrapped);}
-    finally{try{for(const e of events)await sink.append(e);}catch{throw new AgentTaskError("execution_unknown");}}
+    const outcome=await fn(wrapped).then(
+      value=>({ok:true as const,value}),error=>({ok:false as const,error}));
+    try{for(const e of events)await sink.append(e);}
+    catch{throw new AgentTaskError("execution_unknown");}
+    if(!outcome.ok)throw outcome.error;
+    return outcome.value;
   };
   return {
     create:(raw:unknown,deps:ActorGuardDependencies,ctx:RequestContext)=>execute(deps,d=>task.create(raw,d,ctx)),
