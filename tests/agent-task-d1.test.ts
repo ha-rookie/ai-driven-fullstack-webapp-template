@@ -1,0 +1,146 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import { DatabaseSync,type SQLInputValue } from "node:sqlite";
+import { D1AgentApprovalStore, AgentApprovalService,type ActorActionDefinition,type ActorGuardDependencies,
+  type ActorGrant,type ResolvedActor } from "../src/worker/authorization";
+import { D1WorkflowStore } from "../src/worker/workflow/d1-store";
+import { createApprovedRenameAdapter,approvedRenameAction,validApprovedRenameParams } from "../src/worker/authorization/agent-approved-rename";
+import {createLocalApprovedTask} from "../src/worker/agent-task/local-approved-task";
+import {D1AgentTaskStore} from "../src/worker/agent-task/d1-store";
+import {D1DurableAuditStore} from "../src/worker/audit/durable-audit-store";
+
+type Statement={run:()=>Promise<unknown>;first:()=>Promise<unknown>;all:()=>Promise<unknown>;sync:()=>{success:boolean;meta:{changes:number}}};
+const action:ActorActionDefinition={toolId:"example_resource.rename",action:approvedRenameAction,mode:"write",
+  userPolicy:{[approvedRenameAction]:["editor"]}};
+const humanDecision:ActorActionDefinition={toolId:"example_resource.decide",action:"example_resource:approve",mode:"write",
+  userPolicy:{"example_resource:approve":["reviewer"]}};
+const grant:ActorGrant={scopeId:"scope-a",toolId:action.toolId,action:action.action,mode:"write"};
+const agent={type:"agent",agentId:"agent-a",instanceId:"instance-a",clientId:"client-a",delegatedUserId:"user-a",
+  status:"active",instanceStatus:"active",userStatus:"active",clientStatus:"active",
+  consentActive:true,credentialActive:true,expiresAt:100000,clientGrants:[grant],agentGrants:[grant]} as const satisfies ResolvedActor;
+const ctx={requestId:"req-a",method:"POST",path:"/local"};
+const command={scopeId:"scope-a",resourceId:"record-a",expectedTargetVersion:1,
+  paramsJson:'{"name":"approved name"}',reason:"test reason"};
+function fixture(){
+  const sqlite=new DatabaseSync(":memory:");
+  sqlite.exec("PRAGMA foreign_keys=ON;");
+  for(const m of ["0001_core","0002_auth_foundation","0003_authorization_foundation","0004_runtime_integrity",
+    "0005_protected_boundary","0010_auditable_entity_fields","0011_soft_delete","0012_idempotency_store",
+    "0013_idempotency_response_replay","0015_operation_modes","0016_durable_audit_storage","0017_async_job_runs","0021_human_workflow","0043_agent_approval","0044_agent_tasks"])
+    sqlite.exec(readFileSync("migrations/"+m+".sql","utf8"));
+  sqlite.exec("INSERT INTO resource_scopes(id,name,created_at,updated_at) VALUES('scope-a','A','t','t'),('scope-b','B','t','t');"+
+    "INSERT INTO example_resources(id,name,created_at,updated_at) VALUES('record-a','old','t','t');"+
+    "INSERT INTO example_resource_scope_bindings VALUES('record-a','scope-a','t');"+
+    "INSERT INTO operation_modes VALUES('test','normal',1,'t','user-a','test');");
+  let failDecision=false,failComplete=false,failBind=false;
+  const db={prepare(sql:string){
+    const s=sqlite.prepare(sql);
+    return {bind(...args:SQLInputValue[]):Statement{
+      const sync=()=>({success:true,meta:{changes:Number(s.run(...args).changes)}});
+      return {sync,run:async()=>sync(),all:async()=>({success:true,results:s.all(...args)}),first:async()=>{
+        if(failDecision&&sql.includes("UPDATE agent_approval_proposals")&&sql.includes("decided_by=?"))throw new Error("decision write failed");
+        if(failBind&&sql.includes("UPDATE agent_approval_proposals")&&sql.includes("workflow_id=?"))throw new Error("bind write failed");
+        if(failComplete&&sql.includes("UPDATE idempotency_records"))throw new Error("completion failed");
+        return s.get(...args)??null;
+      }};
+    }};
+  },batch:async(statements:Statement[])=>{
+    sqlite.exec("BEGIN");try{const r=statements.map(s=>s.sync());sqlite.exec("COMMIT");return r;}
+    catch(e){sqlite.exec("ROLLBACK");throw e;}
+  }} as unknown as D1Database;
+  let actor:ResolvedActor=agent,now=1000,ids=0,calls=0;
+  const adapter=createApprovedRenameAdapter(db,()=>now);
+  const deps:ActorGuardDependencies={resolveActor:async()=>actor,now:()=>now,
+    loadMembership:async(userId,scopeId)=>({userId,scopeId,role:userId==="user-a"?"editor":"reviewer"}),
+    loadResourceAccess:async(_a,t)=>({scopeId:t.scopeId,allowed:true}),loadEgressGrants:async()=>[grant],
+    audit:{write:()=>{}}};
+  const make=()=>new AgentApprovalService({environment:"test",
+    definition:{risk:"write",policyVersion:1,action,humanDecision,validateParams:validApprovedRenameParams},
+    store:new D1AgentApprovalStore(db),workflowStore:new D1WorkflowStore(db),mutationGate:{assertMutationAllowed:()=>{}},
+    now:()=>now,generateId:()=>"id-"+(++ids),ttlMs:2000,resolveApprover:async()=>"reviewer-a",
+    loadTargetVersion:adapter.loadTargetVersion,execute:async(p,k)=>{calls++;await adapter.execute(p,k);}});
+  const makeTask=()=>createLocalApprovedTask({db,environment:"test",definition:{risk:"write",policyVersion:1,action,humanDecision,validateParams:validApprovedRenameParams},
+    mutationGate:{assertMutationAllowed:()=>{}},now:()=>now,generateId:()=>"id-"+(++ids),ttlMs:2000,resolveApprover:async()=>"reviewer-a"});
+  const approve=async()=>{const service=make();const p=await service.propose(command,deps,ctx);
+    actor={type:"human",userId:"reviewer-a",status:"active"};
+    const r=await service.decide(p.id,p.revision,"approve",deps,ctx);actor=agent;return r;};
+  return {sqlite,db,make,makeTask,approve,adapter,deps,store:new D1AgentApprovalStore(db),calls:()=>calls,
+    human:()=>{actor={type:"human",userId:"reviewer-a",status:"active"};},agent:()=>{actor=agent;},
+    time:(t:number)=>{now=t;},failDecision:()=>{failDecision=true;},failBind:()=>{failBind=true;},
+    failComplete:()=>{failComplete=true;}};
+}
+const input={scopeId:"scope-a",resourceId:"record-a",submissionKey:"task-submission-a"};
+test("#281 durable task rehydrates, deduplicates and preserves immutable metadata",async()=>{
+  const f=fixture();try{
+    const a=await f.makeTask().create(input,f.deps,ctx);
+    const b=await f.makeTask().create(input,f.deps,ctx);
+    assert.equal(a.taskId,b.taskId);assert.equal(a.runId,b.runId);assert.equal(a.status,"waiting_approval");
+    assert.equal((await f.makeTask().get(a.taskId,f.deps,ctx)).taskId,a.taskId);
+    assert.equal(await new D1AgentTaskStore(f.db).get("production",a.taskId),null);
+    assert.throws(()=>f.sqlite.exec("UPDATE agent_tasks SET resource_id='other',revision=revision+1"));
+    assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM agent_tasks").get()?.n,1);
+  }finally{f.sqlite.close();}
+});
+test("#281 pending approval cannot release, proposal link is unique, human decision permits one business mutation",async()=>{
+  const f=fixture();try{
+    const t=await f.makeTask().create(input,f.deps,ctx),p=await f.make().propose(command,f.deps,ctx);
+    const linked=await f.makeTask().bindApproval(t.taskId,t.revision,p.id,f.deps,ctx);
+    assert.equal(linked.status,"waiting_approval");assert.equal(linked.approvalId,p.id);
+    await assert.rejects(f.makeTask().executeApproved(t.taskId,linked.revision,f.deps,ctx),/approval_required/);
+    const second=await f.makeTask().create({...input,submissionKey:"second"},f.deps,ctx);
+    await assert.rejects(f.makeTask().bindApproval(second.taskId,second.revision,p.id,f.deps,ctx),/conflict/);
+    f.human();await f.make().decide(p.id,p.revision,"approve",f.deps,ctx);f.agent();
+    const results=await Promise.allSettled([f.makeTask().executeApproved(t.taskId,linked.revision,f.deps,ctx),
+      f.makeTask().executeApproved(t.taskId,linked.revision,f.deps,ctx)]);
+    assert.equal(results.filter(r=>r.status==="fulfilled").length,1);
+    const view=await f.makeTask().get(t.taskId,f.deps,ctx);
+    assert.equal(view.status,"completed");assert.equal(view.retryCount,0);
+    assert.equal(f.sqlite.prepare("SELECT version FROM example_resources").get()?.version,2);
+    assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM example_resource_changes").get()?.n,1);
+    assert.equal(f.sqlite.prepare("SELECT state FROM idempotency_records").get()?.state,"completed");
+    assert.equal(f.sqlite.prepare("SELECT state FROM async_job_runs").get()?.state,"completed");
+    const audit=await new D1DurableAuditStore({db:f.db,environment:"test"}).search({resourceId:t.taskId,limit:30});
+    const traces=audit.items.map(x=>x.record.aiTrace).filter(x=>x?.stage==="task");
+    assert.ok(traces.some(x=>x?.taskId===t.taskId&&x.runId===t.runId&&x.approvalId===p.id));
+    assert.ok(!JSON.stringify(audit).includes("approved name"));
+  }finally{f.sqlite.close();}
+});
+test("#281 foreign target proposal and cancelled task cannot release",async()=>{
+  const f=fixture();try{
+    const p=await f.make().propose(command,f.deps,ctx);
+    const other=await f.makeTask().create({...input,resourceId:"other"},f.deps,ctx);
+    await assert.rejects(f.makeTask().bindApproval(other.taskId,other.revision,p.id,f.deps,ctx),/not_found/);
+    const t=await f.makeTask().create(input,f.deps,ctx),l=await f.makeTask().bindApproval(t.taskId,t.revision,p.id,f.deps,ctx);
+    const c=await f.makeTask().cancel(t.taskId,l.revision,f.deps,ctx);
+    assert.equal(c.status,"cancelled");
+    f.human();await f.make().decide(p.id,p.revision,"approve",f.deps,ctx);f.agent();
+    await assert.rejects(f.makeTask().executeApproved(t.taskId,c.revision,f.deps,ctx),/conflict/);
+    assert.equal(f.sqlite.prepare("SELECT version FROM example_resources").get()?.version,1);
+  }finally{f.sqlite.close();}
+});
+test("#281 existing operation mode guard blocks approved write and records uncertain failure without replay",async()=>{
+  const f=fixture();try{
+    const p=await f.approve(),t=await f.makeTask().create(input,f.deps,ctx);
+    const l=await f.makeTask().bindApproval(t.taskId,t.revision,p.id,f.deps,ctx);
+    f.sqlite.exec("UPDATE operation_modes SET mode='read-only'");
+    const result=await f.makeTask().executeApproved(t.taskId,l.revision,f.deps,ctx);
+    assert.equal(result.status,"failed");assert.equal(result.lastErrorCategory,"execution_unknown");
+    assert.equal(f.sqlite.prepare("SELECT version FROM example_resources").get()?.version,1);
+    await assert.rejects(f.makeTask().executeApproved(t.taskId,result.revision,f.deps,ctx),/conflict/);
+    assert.equal(f.sqlite.prepare("SELECT attempt FROM async_job_runs").get()?.attempt,1);
+  }finally{f.sqlite.close();}
+});
+test("#281 completion failure after business CAS never replays approved mutation",async()=>{
+  const f=fixture();try{
+    const p=await f.approve(),t=await f.makeTask().create(input,f.deps,ctx);
+    const l=await f.makeTask().bindApproval(t.taskId,t.revision,p.id,f.deps,ctx);
+    f.sqlite.exec("CREATE TRIGGER fail_idem_completion BEFORE UPDATE ON idempotency_records BEGIN SELECT RAISE(ABORT,'fixture completion failure'); END;");
+    const result=await f.makeTask().executeApproved(t.taskId,l.revision,f.deps,ctx);
+    assert.equal(result.status,"failed");assert.equal(result.lastErrorCategory,"execution_unknown");
+    assert.equal(f.sqlite.prepare("SELECT version FROM example_resources").get()?.version,2);
+    await assert.rejects(f.makeTask().executeApproved(t.taskId,result.revision,f.deps,ctx),/conflict/);
+    assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM example_resource_changes").get()?.n,1);
+    assert.equal(f.sqlite.prepare("SELECT state FROM idempotency_records").get()?.state,"in_progress");
+  }finally{f.sqlite.close();}
+});
