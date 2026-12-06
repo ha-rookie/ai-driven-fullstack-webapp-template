@@ -14,9 +14,13 @@ import {createAuditedDecisionService} from "../server/ai/decision-audit";
 import {createLocalInquiryProvider,inquiryDefinition,inquirySafetyRule,localInquiryProviderId,
   localInquiryModelId} from "../server/ai/local-inquiry-provider";
 
-const path="/api/local/decision-triage",scopeId="workhub-company";
+const path="/api/local/decision-triage";
+export const triageScopeId="workhub-company";
+const scopeId=triageScopeId;
 export const triageAction:ActorActionDefinition={toolId:"workhub.inquiry.classify",action:"workhub.inquiry:classify",
   mode:"read",userPolicy:{"workhub.inquiry:classify":["employee"]}};
+export const triageEgressGrants: ActorGuardDependencies["loadEgressGrants"]=async(s)=>s===scopeId?
+  [{scopeId,toolId:triageAction.toolId,action:triageAction.action,mode:"read"}]:[];
 const target=(v:unknown):v is string=>typeof v==="string"&&/^agent-approval-ref-[A-Za-z0-9._:-]{1,100}$/u.test(v);
 const noStore=(r:Response)=>{r.headers.set("cache-control","no-store");return r;};
 const error=(rid:string,status:number,code:string)=>noStore(apiErrorResponse({status,code,
@@ -30,31 +34,48 @@ export function parseTriageInput(raw:unknown):{scopeId:string;resourceId:string;
   if(s!==scopeId||!target(r)||typeof t!=="string"||!t.trim()||t.length>8192)return null;
   return {scopeId:s,resourceId:r,text:t};
 }
-export async function handleLocalDecisionTriageApi(request:Request,
-  env:{DB:D1Database;RUNTIME_ENVIRONMENT?:string;WORKHUB_DEMO_MODE?:string;WORKHUB_DECISION_PROVIDER_MODE?:string},
-  ctx:RequestContext,audit:AuditLogger):Promise<Response|null>{
+export interface LocalDecisionTriageEnv {
+  DB:D1Database; RUNTIME_ENVIRONMENT?:string; WORKHUB_DEMO_MODE?:string; WORKHUB_DECISION_PROVIDER_MODE?:string;
+}
+function transportRejection(request:Request,env:LocalDecisionTriageEnv,rid:string):Response|null{
   const url=new URL(request.url);
-  if(url.pathname!==path)return null;
-  const rid=ctx.requestId;
   if(!["localhost","127.0.0.1","[::1]"].includes(url.hostname)||
     (env.RUNTIME_ENVIRONMENT!==undefined&&env.RUNTIME_ENVIRONMENT!=="local"))return error(rid,404,"not_found");
+  const environment=resolveWorkhubRuntimeEnvironment(request,env.RUNTIME_ENVIRONMENT);
+  if(environment!=="local"||!isWorkhubDemoEnabled(environment,env.WORKHUB_DEMO_MODE))return error(rid,404,"not_found");
+  if(request.method!=="POST")return error(rid,405,"method_not_allowed");
+  if(url.search)return error(rid,400,"invalid_input");
+  if(request.headers.has("cookie"))return error(rid,403,"forbidden");
+  return null;
+}
+/** HTTP framing only. The trusted MCP adapter invokes the same execution boundary. */
+export async function handleLocalDecisionTriageApi(request:Request,env:LocalDecisionTriageEnv,
+  ctx:RequestContext,audit:AuditLogger):Promise<Response|null>{
+  if(new URL(request.url).pathname!==path)return null;
+  try{
+    const rejected=transportRejection(request,env,ctx.requestId);
+    if(rejected)return rejected;
+    const body=await readJsonBody(request,{maxBytes:65536});
+    if(!body.ok)return error(ctx.requestId,body.status,body.code);
+    return await executeLocalDecisionTriage(request,env,ctx,audit,body.value);
+  }catch{return error(ctx.requestId,503,"classification_unavailable");}
+}
+export async function executeLocalDecisionTriage(request:Request,env:LocalDecisionTriageEnv,
+  ctx:RequestContext,audit:AuditLogger,raw:unknown):Promise<Response>{
+  const rid=ctx.requestId;
   const quota=createLocalAgentQuotaBoundary(env.DB,ctx,"workhub.inquiry.classify");
   const usage=createLocalUsageRequest(env.DB,ctx);
   const finish=async(response:Response,settled:boolean)=>quota.finish(await usage.finish(response,settled),settled);
   try{
-    const environment=resolveWorkhubRuntimeEnvironment(request,env.RUNTIME_ENVIRONMENT);
-    if(environment!=="local"||!isWorkhubDemoEnabled(environment,env.WORKHUB_DEMO_MODE))return error(rid,404,"not_found");
-    if(request.method!=="POST")return error(rid,405,"method_not_allowed");
-    if(url.search)return error(rid,400,"invalid_input");
-    if(request.headers.has("cookie"))return error(rid,403,"forbidden");
-    const body=await readJsonBody(request,{maxBytes:65536});
-    if(!body.ok)return error(rid,body.status,body.code);
-    const input=parseTriageInput(body.value);
+    const rejected=transportRejection(request,env,rid);
+    if(rejected)return rejected;
+    const input=parseTriageInput(raw);
     if(!input)return error(rid,400,"invalid_input");
+    const environment="local";
     const db=env.DB,registry=new D1AgentRegistry(db,environment),now=()=>Date.now();
     const sink=new D1DurableAuditStore({db,environment});
     if(!isCurrentAgent(await registry.resolve(request),now())){
-      await sink.append({requestId:rid,method:request.method,path,category:"authentication",
+      await sink.append({requestId:rid,method:request.method,path:ctx.path,category:"authentication",
         action:"agent.authenticate",outcome:"failure",reason:"identity_unavailable"});
       return error(rid,401,"authentication_required");
     }
@@ -64,7 +85,7 @@ export async function handleLocalDecisionTriageApi(request:Request,
     const policy:Omit<ActorGuardDependencies,"resolveActor"|"loadMembership">={now,audit,
       loadResourceAccess:async(_actor,t)=>({scopeId:t.scopeId,allowed:t.scopeId===scopeId&&target(t.resourceId)&&
         await findExampleResourceScopeId(db,t.resourceId)===scopeId}),
-      loadEgressGrants:async(s)=>s===scopeId?[{scopeId,toolId:triageAction.toolId,action:triageAction.action,mode:"read"}]:[]};
+      loadEgressGrants:triageEgressGrants};
     const deps=registeredAgentDependencies(request,registry,db,policy);
     const resource={scopeId:input.scopeId,resourceId:input.resourceId};
     const auth=await authorizeActorAction(resource,triageAction,deps,ctx);

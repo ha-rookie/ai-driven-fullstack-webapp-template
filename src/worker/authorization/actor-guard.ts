@@ -106,6 +106,26 @@ const allowsRole = (policy: RolePolicy | undefined, definition: ActorActionDefin
     resourceScopeId, membership,
   }).allowed;
 
+/** Scope-level metadata discovery only. Never authorizes a resource or execution.
+ * Reuses current actor, grant, egress and role rules; callers must run the full
+ * authorizeActorAction (including authoritative resource ACL) on every call. */
+export async function canDiscoverAgentAction(scopeId: string, definition: ActorActionDefinition,
+  dependencies: Pick<ActorGuardDependencies, "resolveActor" | "loadMembership" | "loadEgressGrants" | "now">,
+): Promise<boolean> {
+  if (!isId(scopeId) || !isId(definition.toolId) || !isId(definition.action) || definition.mode !== "read")
+    return false;
+  const actor = await dependencies.resolveActor();
+  if (!actor || actor.type !== "agent" || !identityOf(actor) || !current(actor, dependencies.now()))
+    return false;
+  // The grant helper only reads scopeId. This is not a resource lookup.
+  const scope = { scopeId, resourceId: scopeId };
+  if (!hasGrant(actor.clientGrants, scope, definition) || !hasGrant(actor.agentGrants, scope, definition) ||
+      !hasGrant(await dependencies.loadEgressGrants(scopeId), scope, definition)) return false;
+  const membership = await dependencies.loadMembership(actor.delegatedUserId, scopeId);
+  return !!membership && membership.userId === actor.delegatedUserId &&
+    allowsRole(definition.userPolicy, definition, scope, scopeId, membership);
+}
+
 /** Server-only decision boundary. Definition and dependency adapters are registered by
  * the application, never selected or constructed by a client. Reinvoke for each
  * operation and each search candidate; a successful decision is not a reusable token.
