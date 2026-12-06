@@ -187,7 +187,7 @@ test("#282 actual Workerd individual agent stop/resume, isolation, stale CAS and
     expect((await create("blocked-individual")).status()).toBe(401);
     expect((await classify()).status()).toBe(401);
     expect((await api.post(approval+"/propose",{data:{...target,expectedTargetVersion:1,
-      paramsJson:'{"name":"blocked"}',reason:"synthetic blocked"}})).status()).toBe(401);
+      paramsJson:'{"name":"blocked"}',reason:"synthetic blocked"}})).status()).toBe(403);
     expect((await other.post(endpoint,{data:{scopeId:"workhub-company",resourceId:b.resource,submissionKey:"other-agent"}})).status()).toBe(200);
     expect(await ordinary.evaluate(async()=> (await fetch("/api/workhub/expenses",{credentials:"same-origin"})).status)).toBe(200);
     await human.clearCookies();await login(ordinary,"ren");
