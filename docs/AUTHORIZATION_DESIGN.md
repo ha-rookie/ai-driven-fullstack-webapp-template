@@ -220,3 +220,46 @@ Recheck before hydration and before returning results. Bound candidate count at
 reference makes extra per-candidate reads; performance and batching require
 separate measurement before production exposure. Local SQLite + real search
 service integration tests are not remote Host or deployed endpoint evidence.
+
+
+## OAuth resource-server profile and Host interoperability (#278 Phase 3)
+
+Decision 2026-12-06: for delegated remote HTTP MCP, use an external authorization
+server supporting authorization code + S256 PKCE. Do not implement a new
+authorization server in the template. Client credentials alone represent the
+service/client, not delegated human identity; keep them separate from this
+registered-user profile. The local opaque bearer path remains explicitly separate.
+
+Reviewed sources:
+- MCP 2026-07-28: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization
+- RFC 6750, 7662, 8707, 9728, 9700: https://www.rfc-editor.org/
+- ChatGPT / OpenAI Host: https://developers.openai.com/plugins/build/auth
+- Claude Code: https://code.claude.com/docs/en/mcp
+
+Both Host contracts support remote HTTP OAuth. MCP requires protected-resource
+discovery and an authorization server discovery mechanism. The newer revision
+prefers Client ID Metadata Documents; DCR is legacy compatibility. ChatGPT
+documents CIMD/DCR/preconfigured clients and resource indicators; Claude Code
+documents remote HTTP OAuth and preconfigured client credentials. Actual
+registration mode, AS metadata, redirect URIs, PKCE, issuer binding (RFC9207),
+scope hierarchy/step-up, refresh, and Host-specific tool challenges must be
+validated with the selected AS/Host when implementing #273. No provider is fixed.
+
+The opt-in OAuthAgentResource provides RFC9728 resource metadata and RFC6750
+HTTP challenges, calls a pinned HTTPS RFC7662 introspection endpoint with
+separate server authentication, validates current active state, issuer, exact
+single-resource audience, expiry, optional nbf, subject/client and scope.
+This deliberately strict reference profile requires fields that RFC7662 permits
+an AS to omit; incompatible providers must not silently bypass checks.
+A protected project mapping binds issuer/sub/client to an existing connection,
+user and client; the AS registration must guarantee delegated-user grants
+rather than client-credentials grants for this profile. No implicit user linking.
+Read current registry/user/consent and intersect configured token-scope grant
+mapping with registered client and agent grants; the normal actor guard still
+requires current resource membership, resource ACL and egress policy.
+Search uses the same request-resolver interface. No token cache, token forwarding
+to tools, automatic enrollment or public endpoint activation. Synthetic test
+transport proves local request/response shape and fail-closed integration,
+not live ChatGPT/Claude/other Host interoperability. Actual Host login and
+end-to-end OAuth flow remain unverified; #278 B4 is not closed on documentation
+or fixture evidence alone. No remote resources or credentials are used.

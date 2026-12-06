@@ -99,6 +99,47 @@ export class D1AgentRegistry {
       },
     };
   }
+  /** Trusted server composition only: the OAuth resource adapter has already
+   * authenticated the access token and selected a registered mapping. Never
+   * pass identifiers from tool arguments or use this as a public API. */
+  async resolveOAuthConnection(binding: {
+    readonly connectionId: string; readonly userId: string; readonly clientId: string;
+  }, expiresAt: number, tokenGrants: readonly ActorGrant[]): Promise<RegisteredAgent | null> {
+    if (![binding.connectionId,binding.userId,binding.clientId].every(isId) ||
+        !Number.isSafeInteger(expiresAt)) return null;
+    const row = await this.db.prepare(`
+      SELECT c.id AS connectionId,a.id AS agentId,c.instance_id AS instanceId,
+        cl.id AS clientId,u.id AS userId,a.status AS agentStatus,
+        c.status AS connectionStatus,cl.status AS clientStatus,u.status AS userStatus,
+        c.consent_active AS consent,cl.grants_json AS clientGrants,a.grants_json AS agentGrants
+      FROM agent_connections c
+      JOIN agent_identities a ON a.environment=c.environment AND a.id=c.agent_id
+      JOIN agent_clients cl ON cl.environment=c.environment AND cl.id=c.client_id
+      JOIN users u ON u.id=c.user_id
+      WHERE c.environment=? AND c.id=? AND c.user_id=? AND c.client_id=?
+    `).bind(this.environment,binding.connectionId,binding.userId,binding.clientId)
+      .first<Omit<RegistryRow,"credentialStatus"|"expiresAt"|"credentialGrants">>();
+    if (!row || row.connectionId !== binding.connectionId || row.userId !== binding.userId ||
+        row.clientId !== binding.clientId ||
+        ![row.agentId,row.instanceId].every(isId) ||
+        ![row.agentStatus,row.connectionStatus,row.clientStatus,row.userStatus].every(isStatus) ||
+        ![0,1].includes(row.consent)) return null;
+    const client = decodeGrants(row.clientGrants), agent = decodeGrants(row.agentGrants);
+    if (!client || !agent) return null;
+    return {connectionId:row.connectionId,actor:{
+      type:"agent",agentId:row.agentId,instanceId:row.instanceId,
+      clientId:row.clientId,delegatedUserId:row.userId,status:row.agentStatus,
+      instanceStatus:row.connectionStatus,clientStatus:row.clientStatus,userStatus:row.userStatus,
+      consentActive:row.consent===1,credentialActive:true,expiresAt,
+      clientGrants:client.filter(grant=>tokenGrants.some(item=>sameGrant(grant,item))),
+      agentGrants:agent,
+    }};
+  }
+}
+
+export interface AgentRequestRegistry {
+  readonly environment: RuntimeEnvironment;
+  resolve(request: Request): Promise<RegisteredAgent | null>;
 }
 
 export const isCurrentAgent = (entry: RegisteredAgent | null, now: number): entry is RegisteredAgent => {
@@ -117,7 +158,7 @@ export const resolveHumanActor = async (request: Request, db: D1Database,
 };
 
 export const registeredAgentDependencies = (
-  request: Request, registry: D1AgentRegistry, db: D1Database,
+  request: Request, registry: AgentRequestRegistry, db: D1Database,
   policy: Omit<ActorGuardDependencies, "resolveActor" | "loadMembership">,
 ): ActorGuardDependencies => ({
   ...policy,
