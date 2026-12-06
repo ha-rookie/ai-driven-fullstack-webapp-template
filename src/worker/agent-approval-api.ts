@@ -1,3 +1,4 @@
+import {createLocalAiBoundary,sameAiAgent} from "./authorization/ai-operation-control";
 import { AgentApprovalService, AgentApprovalError, D1AgentApprovalStore, D1AgentRegistry,
   authorizeActorAction, findScopeMembership, registeredAgentDependencies, resolveHumanActor,
   type ActorGuardDependencies, type ActorActionDefinition, type AgentApprovalRecord } from "./authorization";
@@ -39,7 +40,8 @@ export async function handleLocalAgentApprovalApi(request:Request,
   const url=new URL(request.url);
   if(url.pathname!==prefix&&!url.pathname.startsWith(prefix+"/"))return null;
   const rid=ctx.requestId;
-  if(!["localhost","127.0.0.1","[::1]"].includes(url.hostname))return error(rid,404,"not_found");
+  if(!["localhost","127.0.0.1","[::1]"].includes(url.hostname)||
+    (env.RUNTIME_ENVIRONMENT!==undefined&&env.RUNTIME_ENVIRONMENT!=="local"))return error(rid,404,"not_found");
   try{
     const environment=resolveWorkhubRuntimeEnvironment(request,env.RUNTIME_ENVIRONMENT);
     if(environment!=="local"||!isWorkhubDemoEnabled(environment,env.WORKHUB_DEMO_MODE))
@@ -85,12 +87,16 @@ export async function handleLocalAgentApprovalApi(request:Request,
     };
     const deps:ActorGuardDependencies=agentPath?registeredAgentDependencies(request,registry,db,policy):
       {...policy,resolveActor,loadMembership:(id,scope)=>findScopeMembership(db,id,scope)};
+    const control=createLocalAiBoundary(env,mode,request);
     const adapter=createApprovedRenameAdapter(db,now);
     const service=new AgentApprovalService({environment,store,workflowStore:new D1WorkflowStore(db),
       definition:{risk:"write",policyVersion:1,action,humanDecision,validateParams:validApprovedRenameParams},
       now,generateId:()=>crypto.randomUUID(),ttlMs:600000,
       mutationGate:{assertMutationAllowed:async()=>{if(!(await mode.check(request)).allowed)throw Error("operation_mode");}},
-      resolveApprover:async()=>approverId,loadTargetVersion:adapter.loadTargetVersion,execute:adapter.execute});
+      aiEffectGate:async(t,stage,actor,d,c)=>{
+        const decision=await control.check("example_resource.rename",stage,t,d,c);
+        if(!decision.allowed||!sameAiAgent(actor,decision.actor))throw new AgentApprovalError("forbidden");
+      },resolveApprover:async()=>approverId,loadTargetVersion:adapter.loadTargetVersion,execute:adapter.execute});
     if(list){
       const member=await findScopeMembership(db,approverId,scopeId);
       if(member?.role!=="manager")return error(rid,403,"forbidden");
