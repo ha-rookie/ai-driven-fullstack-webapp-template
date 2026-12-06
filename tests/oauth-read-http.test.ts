@@ -148,8 +148,10 @@ test("#278 local OAuth discovery, PKCE S256, one-time exchange and authenticated
 test("#278 local OAuth fixture denies wrong verifier, resource and client; no credential reaches business callback",async()=>{
   const f=setup();try{
     const exchange=await begin(f);
-    for(const patch of [{code_verifier:verifier()},{resource:"https://other.invalid/agent-read"},
-      {client_id:"wrong-client"},{redirect_uri:"https://wrong.invalid/callback"}])
+    const invalidExchanges: Record<string,string>[] = [{code_verifier:verifier()},
+      {resource:"https://other.invalid/agent-read"},{client_id:"wrong-client"},
+      {redirect_uri:"https://wrong.invalid/callback"}];
+    for(const patch of invalidExchanges)
       assert.equal((await exchange(patch))?.status,400);
     assert.equal((await f.call("unknown.fixture"))?.status,401);
     assert.equal(f.calls(),0);
