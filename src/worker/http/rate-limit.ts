@@ -121,7 +121,7 @@ const validateSubject = (subject: RateLimitSubject): void => {
   );
 };
 
-const sha256Hex = async (value: string): Promise<string> => {
+export const hashRateLimitIdentifier = async (value: string): Promise<string> => {
   const bytes = new TextEncoder().encode(value);
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return [...new Uint8Array(digest)]
@@ -134,7 +134,7 @@ const storageKey = async (
   windowStartMs: number,
 ): Promise<string> => {
   // Subject identifiers (including IP addresses) are not persisted verbatim.
-  const subjectHash = await sha256Hex(`${input.subject.kind}:${input.subject.id}`);
+  const subjectHash = await hashRateLimitIdentifier(`${input.subject.kind}:${input.subject.id}`);
   return [
     "rate-limit",
     RATE_LIMIT_KEY_VERSION,
