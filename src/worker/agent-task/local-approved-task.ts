@@ -13,6 +13,7 @@ export interface LocalApprovedTaskOptions{
   readonly db:D1Database;readonly environment:"local"|"test";
   readonly definition:AgentApprovalOptions["definition"];
   readonly mutationGate:AgentApprovalOptions["mutationGate"];
+  readonly enforceAiStop?:boolean;
   readonly aiEffectGate?:AgentApprovalOptions["aiEffectGate"];
   readonly resolveApprover:AgentApprovalOptions["resolveApprover"];
   readonly now:()=>number;readonly generateId:()=>string;readonly ttlMs:number;
@@ -24,10 +25,10 @@ export function createLocalApprovedTask(options:LocalApprovedTaskOptions){
   if((environment!=="local"&&environment!=="test")||definition.risk!=="write"||
     definition.action.toolId!=="example_resource.rename"||definition.action.action!==approvedRenameAction)
     throw new AgentTaskError("invalid_input");
-  const approvalStore=new D1AgentApprovalStore(db),adapter=createApprovedRenameAdapter(db,now);
+  const approvalStore=new D1AgentApprovalStore(db,options.enforceAiStop),adapter=createApprovedRenameAdapter(db,now,options.enforceAiStop);
   const approval=new AgentApprovalService({...options,definition:{...definition,validateParams:validApprovedRenameParams},
     store:approvalStore,workflowStore:new D1WorkflowStore(db),loadTargetVersion:adapter.loadTargetVersion,execute:adapter.execute});
-  const store=new D1AgentTaskStore(db);
+  const store=new D1AgentTaskStore(db,options.enforceAiStop);
   const task=new AgentTaskService({environment,definition:definition.action,store,
     jobs:new D1AsyncJobStateStore({db,environment}),approval:{store:approvalStore,service:approval},now,generateId,ttlMs,
     aiEffectGate:options.aiEffectGate,
