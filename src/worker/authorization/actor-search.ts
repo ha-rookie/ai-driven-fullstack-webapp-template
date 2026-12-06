@@ -1,5 +1,5 @@
 import { authorizeActorAction, type ActorActionDefinition, type ActorGuardDependencies } from "./actor-guard";
-import { D1AgentRegistry, isCurrentAgent, registeredAgentDependencies, type RegisteredAgent } from "./actor-registry";
+import { type AgentRequestRegistry, isCurrentAgent, registeredAgentDependencies, type RegisteredAgent } from "./actor-registry";
 import { SearchApplicationService } from "../search/service";
 import type { SearchCursorCodec } from "../search/cursor";
 import type { SearchAuthorizationService, SearchCandidate, SearchProvider, SearchQuery,
@@ -35,7 +35,7 @@ const key = (entry: RegisteredAgent): string => JSON.stringify([
 export async function searchWithRegisteredAgent(input: {
   readonly request: Request;
   readonly db: D1Database;
-  readonly registry: D1AgentRegistry;
+  readonly registry: AgentRequestRegistry;
   readonly scopeId: string;
   readonly query: SearchQuery;
   readonly context: RequestContext;
