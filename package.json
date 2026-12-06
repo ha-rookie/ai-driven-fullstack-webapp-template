@@ -73,6 +73,7 @@
     "@cloudflare/workers-types": "5.20261202.1",
     "@eslint/js": "9.39.5",
     "@fontsource/noto-sans-jp": "5.2.5",
+    "@modelcontextprotocol/client": "2.4.0",
     "@types/node": "24.13.6",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",

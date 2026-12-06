@@ -3,6 +3,10 @@ import test from "node:test";
 import {createHash,randomBytes} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {DatabaseSync,type SQLInputValue} from "node:sqlite";
+import type { OAuthClientProvider, OAuthDiscoveryState, OAuthTokens,
+  OAuthClientInformationContext } from "@modelcontextprotocol/client";
+import { AgentOAuthClient } from "../examples/reuse/agent-oauth-client";
+
 import {D1AgentRegistry,OAuthAgentResource,createOAuthReadHttpHandler,
   type ActorGrant,type ActorActionDefinition} from "../src/worker/authorization";
 
@@ -181,5 +185,63 @@ test("#278 HTTP guard rechecks consent and current grants and returns generic un
     f.as.outage();const unavailable=await f.call(token);
     assert.equal(unavailable?.status,503);assert.deepEqual(await unavailable?.json(),{error:"service_unavailable"});
     assert.equal(f.calls(),1);
+  }finally{f.sqlite.close();}
+});
+
+/** Actual official SDK OAuth flow; the AS and HTTP transport remain in-process fixtures. */
+function sdkHost(f:Fixture){
+  let state="",v="",redirect:URL|undefined,discovery:OAuthDiscoveryState|undefined,tokens:OAuthTokens|undefined;
+  let clientInfo={client_id:externalClient,issuer,token_endpoint_auth_method:"none" as const};
+  const provider:OAuthClientProvider={
+    redirectUrl:redirectUri,
+    clientMetadata:{client_name:"Local interoperability fixture",redirect_uris:[redirectUri],
+      grant_types:["authorization_code"],response_types:["code"],token_endpoint_auth_method:"none"},
+    clientInformation:(ctx?:OAuthClientInformationContext)=>ctx?.issuer===issuer?clientInfo:undefined,
+    saveClientInformation:info=>{clientInfo={client_id:info.client_id,issuer,token_endpoint_auth_method:"none"};},
+    tokens:()=>tokens,saveTokens:value=>{tokens=value;},
+    state:()=>{state=verifier();return state;},
+    redirectToAuthorization:url=>{redirect=url;},
+    saveCodeVerifier:value=>{v=value;},codeVerifier:()=>v,
+    saveDiscoveryState:value=>{discovery=value;},discoveryState:()=>discovery,
+  };
+  const client=new AgentOAuthClient(resourceUrl,provider,async(input,init)=>{
+    const request=new Request(input,init);
+    const url=new URL(request.url);
+    if(url.origin===issuer)return f.as.dispatch(request);
+    if(url.origin===new URL(resourceUrl).origin)
+      return (await f.handle(request,context))??new Response(null,{status:404});
+    throw new Error("Fixture refuses non-local network");
+  });
+  return {client,state:()=>state,tokens:()=>tokens,redirect:()=>redirect};
+}
+async function sdkBegin(f:Fixture){
+  const host=sdkHost(f);const denied=await f.call();assert.ok(denied);
+  assert.equal(await host.client.begin(denied),"REDIRECT");
+  const url=host.redirect();assert.ok(url);
+  assert.equal(url.searchParams.get("resource"),resourceUrl);
+  assert.equal(url.searchParams.get("code_challenge_method"),"S256");
+  const response=await f.as.dispatch(new Request(url));assert.equal(response.status,302);
+  const callback=new URL(response.headers.get("location")!);
+  return {host,callback};
+}
+test("#278 official MCP SDK 2.4 OAuth discovery, PKCE, callback and guarded read interoperability",async()=>{
+  const f=setup();try{
+    const {host,callback}=await sdkBegin(f);
+    assert.equal(await host.client.finish(callback,host.state()),"AUTHORIZED");
+    const token=host.tokens()?.access_token;assert.ok(token);
+    assert.equal((await f.call(token))?.status,200);assert.equal(f.calls(),1);
+    f.as.revoke(token);assert.equal((await f.call(token))?.status,401);
+    assert.equal(f.calls(),1);
+  }finally{f.sqlite.close();}
+});
+test("#278 official MCP SDK callback issuer mismatch and host state mismatch fail before token exchange",async()=>{
+  const f=setup();try{
+    const {host,callback}=await sdkBegin(f);
+    await assert.rejects(host.client.finish(callback,"wrong-state"),/Invalid OAuth callback/);
+    const wrong=new URL(callback);wrong.searchParams.set("iss","https://wrong.invalid");
+    await assert.rejects(host.client.finish(wrong,host.state()));
+    assert.equal(host.tokens(),undefined);assert.equal(f.calls(),0);
+    assert.equal(await host.client.finish(callback,host.state()),"AUTHORIZED");
+    assert.ok(host.tokens()?.access_token);
   }finally{f.sqlite.close();}
 });
