@@ -1,3 +1,4 @@
+import {createLocalAiBoundary,sameAiAgent} from "./authorization/ai-operation-control";
 import {D1AgentRegistry,isCurrentAgent,registeredAgentDependencies,type ActorActionDefinition,type ActorGuardDependencies} from "./authorization";
 import {D1OperationModeStore} from "../infrastructure/d1-operation-mode-store";
 import {findExampleResourceScopeId} from "../infrastructure/d1-example-resource-scope";
@@ -71,10 +72,14 @@ export async function handleLocalAgentTaskApi(request:Request,
         await findExampleResourceScopeId(db,t.resourceId)===scopeId}),
       loadEgressGrants:async(scope)=>scope===scopeId?[{scopeId,toolId:action.toolId,action:action.action,mode:"write"}]:[]};
     const deps=registeredAgentDependencies(request,registry,db,policy);
+    const control=createLocalAiBoundary(env,mode,request);
     const service=createLocalApprovedTask({db,environment,definition:{risk:"write",policyVersion:1,action,humanDecision,
       validateParams:validApprovedRenameParams},now,generateId:()=>crypto.randomUUID(),ttlMs:600000,
       mutationGate:{assertMutationAllowed:async()=>{if(!(await mode.check(request)).allowed)throw new Error("operation_mode");}},
-      resolveApprover:async()=>"workhub-demo-ren"});
+      aiEffectGate:async(t,stage,actor,d,c)=>{
+        const decision=await control.check("example_resource.rename",stage,t,d,c);
+        if(!decision.allowed||!sameAiAgent(actor,decision.actor))throw new AgentTaskError("forbidden");
+      },resolveApprover:async()=>"workhub-demo-ren"});
     if(list)return json(await service.query(parseAgentTaskQuery(url.searchParams),deps,ctx));
     if(detail)return json(await service.get(m![1],deps,ctx));
     const body=await readJsonBody(request,{maxBytes:4096});
