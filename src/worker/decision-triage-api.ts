@@ -1,3 +1,4 @@
+import {createLocalUsageRequest} from "./authorization/local-usage-meter";
 import {createLocalAgentQuotaBoundary,LocalQuotaError} from "./authorization/local-agent-quota";
 import {createLocalAiBoundary,sameAiAgent} from "./authorization/ai-operation-control";
 import {AIProviderError} from "../server/ai/provider";
@@ -38,6 +39,8 @@ export async function handleLocalDecisionTriageApi(request:Request,
   if(!["localhost","127.0.0.1","[::1]"].includes(url.hostname)||
     (env.RUNTIME_ENVIRONMENT!==undefined&&env.RUNTIME_ENVIRONMENT!=="local"))return error(rid,404,"not_found");
   const quota=createLocalAgentQuotaBoundary(env.DB,ctx,"workhub.inquiry.classify");
+  const usage=createLocalUsageRequest(env.DB,ctx);
+  const finish=async(response:Response,settled:boolean)=>quota.finish(await usage.finish(response,settled),settled);
   try{
     const environment=resolveWorkhubRuntimeEnvironment(request,env.RUNTIME_ENVIRONMENT);
     if(environment!=="local"||!isWorkhubDemoEnabled(environment,env.WORKHUB_DEMO_MODE))return error(rid,404,"not_found");
@@ -74,6 +77,7 @@ export async function handleLocalDecisionTriageApi(request:Request,
     };
     if(!(await check("start")))return error(rid,403,"forbidden");
     await quota.enter(actor,resource.scopeId);
+    usage.observe(actor,resource.scopeId,triageAction.toolId);
     const authorize=async()=>{
       quota.assertDeadline();
       return check("start");
@@ -85,7 +89,7 @@ export async function handleLocalDecisionTriageApi(request:Request,
         quota.assertDeadline();
         if(!(await check("provider_invoke")))throw new AIProviderError("unavailable");
         if(signal.aborted)throw new AIProviderError("timeout");
-        return adapter.decide(r,signal);
+        return usage.invoke(()=>adapter.decide(r,signal));
       }};
     }},
       enabled?{provider:localInquiryProviderId,model:localInquiryModelId,timeoutMs:1000}:{},
@@ -93,14 +97,14 @@ export async function handleLocalDecisionTriageApi(request:Request,
         authorizeProviderPublication:async()=>{quota.assertDeadline();return check("provider_publish");}});
     const result=await service.decide(input.text,{authorize,rule:()=>inquirySafetyRule(input.text)});
     quota.assertDeadline();
-    if(result.route==="reject")return quota.finish(error(rid,403,"forbidden"),true);
-    if(!(await check("start")))return quota.finish(error(rid,403,"forbidden"),true);
-    if(result.source==="provider"&&!(await check("provider_publish")))return quota.finish(error(rid,503,"classification_unavailable"),true);
+    if(result.route==="reject")return finish(error(rid,403,"forbidden"),true);
+    if(!(await check("start")))return finish(error(rid,403,"forbidden"),true);
+    if(result.source==="provider"&&!(await check("provider_publish")))return finish(error(rid,503,"classification_unavailable"),true);
     quota.assertDeadline();
-    return quota.finish(noStore(Response.json(result)),true);
+    return finish(noStore(Response.json(result)),true);
   }catch(e){
     // This reference adapter is synchronous, network-free classification only.
     // No asynchronous business mutation survives the settled request.
-    return quota.finish(e instanceof LocalQuotaError?e.response:error(rid,503,"classification_unavailable"),true);
+    return finish(e instanceof LocalQuotaError?e.response:error(rid,503,"classification_unavailable"),true);
   }
 }
