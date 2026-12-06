@@ -1,3 +1,4 @@
+import {createLocalAgentQuotaSession,AgentQuotaAdmissionError} from "../src/worker/authorization/local-agent-quota";
 import {D1AgentQuotaStore} from "../src/infrastructure/d1-agent-quota-store";
 import type {QuotaAcquireInput} from "../src/worker/authorization/agent-rate-limit";
 import assert from "node:assert/strict";
@@ -315,5 +316,62 @@ test("#393 persistent existing burst increment contract shared across store inst
     assert.equal(f.sqlite.prepare("SELECT count FROM agent_rate_buckets").get()?.count,3);
     await assert.rejects(a.increment({...input,resetAtMs:nowMs}),/elapsed|invalid/);
     assert.throws(()=>new D1AgentQuotaStore(f.db,"production" as unknown as "local"));
+  }finally{f.sqlite.close();}
+});
+
+test("#393 reconciliation requires exact terminal execution and atomic audit",async()=>{
+  const f=fixture();try{
+    for(const m of ["0046_agent_quota","0047_agent_quota_reconciliation"])
+      f.sqlite.exec(readFileSync("migrations/"+m+".sql","utf8"));
+    if(!f.sqlite.prepare("PRAGMA table_info(users)").all().some(c=>c.name==="status"))
+      f.sqlite.exec("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'");
+    f.sqlite.exec("INSERT INTO users(id,display_name,created_at,updated_at,status) VALUES('admin-a','Admin','t','t','active');"+
+      "INSERT INTO scope_memberships(scope_id,user_id,role,created_at,updated_at) VALUES('scope-a','admin-a','system_admin','t','t');");
+    const store=new D1AgentQuotaStore(f.db,"test"),p=await f.approve();
+    const owner={actorId:"agent-a",agentInstanceId:"instance-a",clientId:"client-a",delegatedUserId:"user-a"};
+    const nowMs=Date.now(),lease={id:"reconcile-a",ownerKey:"a".repeat(64),expiresAtMs:nowMs+30000};
+    assert.equal((await store.acquire({nowMs,lease,buckets:[{dimension:"agent",key:"b".repeat(64),quota:10,concurrency:10,windowMs:60000}]})).kind,"allow");
+    await assert.rejects(store.bindExecution(lease,{kind:"approval",id:p.id,revision:p.revision},{...owner,actorId:"foreign"},"scope-a"));
+    await store.bindExecution(lease,{kind:"approval",id:p.id,revision:p.revision},owner,"scope-a");
+    await assert.rejects(store.bindExecution(lease,{kind:"approval",id:p.id,revision:p.revision},owner,"scope-a"));
+    const audit=(id:string)=>f.db.prepare(`INSERT INTO durable_audit_events(id,environment,occurred_at,request_id,category,action,outcome,
+      actor_id,scope_id,resource_type,resource_id,record_json,record_sha256,created_at)
+      VALUES(?,CASE WHEN changes()=1 THEN 'test' ELSE NULL END,'2026-12-06T00:00:00Z','req-a','mutation','ai_control.quota_reconcile','success',
+      'admin-a','scope-a','agent_quota_reservation','reconcile-a','{}','fixture','2026-12-06T00:00:00Z')`).bind(id);
+    const expired=Date.now()-1000;
+    f.sqlite.prepare("UPDATE agent_quota_reservations SET lease_expires_at_ms=? WHERE lease_id=?").run(expired,lease.id);
+    const cmd={leaseId:lease.id,expectedExpiresAtMs:expired,actorId:"admin-a",scopeId:"scope-a"};
+    assert.equal((await store.unresolved())[0].recoverable,false);
+    await assert.rejects(store.reconcile(cmd,audit("too-early")));
+    assert.equal((await f.make().execute(p.id,p.revision,f.deps,ctx)).state,"executed");
+    assert.equal((await store.unresolved())[0].recoverable,true);
+    await assert.rejects(store.reconcile({...cmd,expectedExpiresAtMs:expired-1},audit("stale")));
+    await assert.rejects(store.reconcile({...cmd,actorId:"unknown"},audit("unauthorized")));
+    f.sqlite.exec("CREATE TRIGGER fail_quota_audit BEFORE INSERT ON durable_audit_events WHEN NEW.action='ai_control.quota_reconcile' BEGIN SELECT RAISE(ABORT,'fixture'); END");
+    await assert.rejects(store.reconcile(cmd,audit("failed")));
+    assert.equal((await store.unresolved())[0].recoverable,true);
+    f.sqlite.exec("DROP TRIGGER fail_quota_audit");
+    await store.reconcile(cmd,audit("success"));
+    assert.equal((await store.unresolved()).length,0);
+    assert.equal(f.sqlite.prepare("SELECT released FROM agent_quota_reservations WHERE lease_id='reconcile-a'").get()?.released,1);
+    assert.equal(f.sqlite.prepare("SELECT version FROM example_resources").get()?.version,2);
+    await assert.rejects(store.reconcile(cmd,audit("repeat")));
+  }finally{f.sqlite.close();}
+});
+test("#393 REST and future MCP adapters share one trusted policy and durable buckets",async()=>{
+  const f=fixture();try{
+    for(const m of ["0046_agent_quota","0047_agent_quota_reconciliation"])
+      f.sqlite.exec(readFileSync("migrations/"+m+".sql","utf8"));
+    const owner={actorType:"agent",actorId:"agent-a",agentInstanceId:"instance-a",clientId:"client-a",delegatedUserId:"user-a"} as const;
+    const session=(transport:"rest"|"mcp")=>createLocalAgentQuotaSession(f.db,
+      {...ctx,requestId:"req-"+transport},"workhub.inquiry.classify","test");
+    for(let i=0;i<8;i++){
+      const q=session(i%2===0?"rest":"mcp");await q.enter(owner,"scope-a");q.assertDeadline();assert.equal(await q.settle(true),true);
+    }
+    const rejected=session("mcp");
+    await assert.rejects(rejected.enter(owner,"scope-a"),(e:unknown)=>e instanceof AgentQuotaAdmissionError&&
+      e.rejection?.dimension==="agent"&&e.rejection.reason==="quota");
+    assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM agent_quota_reservations WHERE released=1").get()?.n,8);
+    assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM durable_audit_events WHERE action='rate_limit_guard.agent.quota'").get()?.n,1);
   }finally{f.sqlite.close();}
 });
