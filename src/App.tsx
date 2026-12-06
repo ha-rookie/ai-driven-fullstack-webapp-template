@@ -19,6 +19,7 @@ import ThemeReferencePanel, { WorkhubThemeSurface } from "./reference/workhub/Th
 import DataTableReferencePanel from "./reference/workhub/DataTableReferencePanel";
 import { useUserPreferences } from "./frontend/preferences/context";
 import NotificationPreferencesPanel from "./reference/workhub/NotificationPreferencesPanel";
+import AgentApprovalPanel from "./reference/workhub/AgentApprovalPanel";
 import "./workhub.css";
 
 interface DemoPersona { readonly key: string; readonly userId: string; readonly displayName: string; readonly roleLabel: string; readonly homeHint: string; }
@@ -1102,6 +1103,7 @@ function TravelWorkspace() {
           <div><span className="workhub-card-label">COMPONENT SHOWCASE</span><h2>共通部品を、実際の業務画面で検証する</h2><p>Authentication / Authorization / Workflow / Search / Notificationを、WORKHUBの一連の業務Scenarioで組み合わせています。</p></div>
           <div className="workhub-capability-chips" aria-label="利用中のTemplate capability"><span>Authentication</span><span>Authorization</span><span>Workflow</span><span>Search</span><span>Notification</span></div>
         </section>
+        {isRen && import.meta.env.DEV && ["localhost","127.0.0.1","[::1]"].includes(window.location.hostname) && <AgentApprovalPanel key={user?.id} />}
         {isAoi && <DataTableReferencePanel />}
       </main>
     </div>

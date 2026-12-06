@@ -1,0 +1,133 @@
+import { AgentApprovalService, AgentApprovalError, D1AgentApprovalStore, D1AgentRegistry,
+  authorizeActorAction, findScopeMembership, registeredAgentDependencies, resolveHumanActor,
+  type ActorGuardDependencies, type ActorActionDefinition, type AgentApprovalRecord } from "./authorization";
+import { D1WorkflowStore } from "./workflow/d1-store";
+import { D1OperationModeStore } from "../infrastructure/d1-operation-mode-store";
+import { findExampleResourceScopeId } from "../infrastructure/d1-example-resource-scope";
+import { createApprovedRenameAdapter, approvedRenameAction, validApprovedRenameParams } from "../../examples/reuse/agent-approved-rename";
+import { D1DurableAuditStore, type AuditEvent, type AuditLogger, type RequestContext } from "./audit";
+import { readJsonBody, apiErrorResponse, requireCsrfProtection, csrfGuardFailureResponse } from "./http";
+import { OperationModeGuard, operationModeRejectionResponse } from "./http/operation-mode";
+import { resolveWorkhubRuntimeEnvironment, isWorkhubDemoEnabled } from "./workhub-login";
+import type { SessionPolicy } from "./auth";
+
+const prefix="/api/local/agent-approvals";
+const scopeId="workhub-company";
+const approverId="workhub-demo-ren";
+const action:ActorActionDefinition={toolId:"example_resource.rename",action:approvedRenameAction,mode:"write",
+  userPolicy:{[approvedRenameAction]:["employee"]}};
+const humanDecision:ActorActionDefinition={toolId:"example_resource.approval",action:"example_resource:approve",mode:"write",
+  userPolicy:{"example_resource:approve":["manager"]}};
+const isId=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9._:-]{1,128}$/u.test(v);
+const isTarget=(id:string)=>id.startsWith("agent-approval-ref-")&&isId(id);
+const json=(value:unknown)=>Response.json(value,{headers:{"cache-control":"no-store"}});
+const noStore=(r:Response)=>{r.headers.set("cache-control","no-store");return r;};
+const error=(rid:string,status:number,code:string)=>noStore(apiErrorResponse({status,code,
+  message:status===503?"Approval service unavailable; check current state before any new action":"Approval request cannot be completed"},rid));
+const publicRecord=(p:AgentApprovalRecord)=>({id:p.id,state:p.state,revision:p.revision,
+  resourceId:p.resourceId,requesterId:p.requesterId,agentId:p.agent.actorId,approverId:p.approverId,
+  targetVersion:p.targetVersion,paramsJson:p.paramsJson,reason:p.reason,expiresAt:p.expiresAt,
+  decidedBy:p.decidedBy});
+const statusFor=(code:string)=>code==="invalid_input"?400:code==="forbidden"||code==="not_found"?403:
+  code==="execution_unknown"?503:409;
+
+/** Local Reference composition only. No external provider, credential issuance,
+ * MCP transport, production activation or product-wide approval role. */
+export async function handleLocalAgentApprovalApi(request:Request,
+  env:{DB:D1Database;RUNTIME_ENVIRONMENT?:string;WORKHUB_DEMO_MODE?:string},
+  ctx:RequestContext,sessionPolicy:SessionPolicy,audit:AuditLogger):Promise<Response|null>{
+  const url=new URL(request.url);
+  if(url.pathname!==prefix&&!url.pathname.startsWith(prefix+"/"))return null;
+  const rid=ctx.requestId;
+  if(!["localhost","127.0.0.1","[::1]"].includes(url.hostname))return error(rid,404,"not_found");
+  try{
+    const environment=resolveWorkhubRuntimeEnvironment(request,env.RUNTIME_ENVIRONMENT);
+    if(environment!=="local"||!isWorkhubDemoEnabled(environment,env.WORKHUB_DEMO_MODE))
+      return error(rid,404,"not_found");
+    if(url.search)return error(rid,400,"invalid_request");
+    const tail=url.pathname.slice(prefix.length);
+    const match=tail.match(/^\/([A-Za-z0-9._:-]{1,128})\/(decide|execute)$/u);
+    const list=tail===""&&request.method==="GET";
+    const propose=tail==="/propose"&&request.method==="POST";
+    const decide=match?.[2]==="decide"&&request.method==="POST";
+    const execute=match?.[2]==="execute"&&request.method==="POST";
+    if(!list&&!propose&&!decide&&!execute)return error(rid,405,"method_not_allowed");
+    const agentPath=propose||execute;
+    const db=env.DB,registry=new D1AgentRegistry(db,environment);
+    const store=new D1AgentApprovalStore(db),now=()=>Date.now();
+    // Mixed credentials are rejected; neither path can fall back to the other.
+    if(agentPath?request.headers.has("cookie"):request.headers.has("authorization"))
+      return error(rid,403,"forbidden");
+    const resolveActor=agentPath?async()=>(await registry.resolve(request))?.actor??null:
+      ()=>resolveHumanActor(request,db,new Date(now()),sessionPolicy);
+    const initial=await resolveActor();
+    if(!initial)return error(rid,401,"authentication_required");
+    if(!agentPath&&initial.type!=="human")return error(rid,403,"forbidden");
+    if(!agentPath&&initial.type==="human"&&initial.userId!==approverId)return error(rid,403,"forbidden");
+    const mode=new OperationModeGuard(new D1OperationModeStore(db,environment),{environment,retryAfterSeconds:30});
+    const allowed=await mode.check(request);
+    if(!allowed.allowed)return operationModeRejectionResponse(allowed,rid);
+    if(!agentPath){
+      const csrf=await requireCsrfProtection(request);
+      if(!csrf.allowed)return noStore(csrfGuardFailureResponse(csrf,rid));
+    }
+    const events:AuditEvent[]=[];
+    const policy:Omit<ActorGuardDependencies,"resolveActor"|"loadMembership">={
+      now,audit:{write:event=>{audit.write(event);if(event.action.startsWith("agent_approval."))events.push(event);}},
+      loadResourceAccess:async(_actor,target)=>({scopeId:target.scopeId,allowed:target.scopeId===scopeId&&
+        isTarget(target.resourceId)&&await findExampleResourceScopeId(db,target.resourceId)===scopeId}),
+      loadEgressGrants:async(scope)=>scope===scopeId?[{scopeId,toolId:action.toolId,action:action.action,mode:"write"}]:[],
+    };
+    const deps:ActorGuardDependencies=agentPath?registeredAgentDependencies(request,registry,db,policy):
+      {...policy,resolveActor,loadMembership:(id,scope)=>findScopeMembership(db,id,scope)};
+    const adapter=createApprovedRenameAdapter(db,now);
+    const service=new AgentApprovalService({environment,store,workflowStore:new D1WorkflowStore(db),
+      definition:{risk:"write",policyVersion:1,action,humanDecision,validateParams:validApprovedRenameParams},
+      now,generateId:()=>crypto.randomUUID(),ttlMs:600000,
+      mutationGate:{assertMutationAllowed:async()=>{if(!(await mode.check(request)).allowed)throw Error("operation_mode");}},
+      resolveApprover:async()=>approverId,loadTargetVersion:adapter.loadTargetVersion,execute:adapter.execute});
+    if(list){
+      const member=await findScopeMembership(db,approverId,scopeId);
+      if(member?.role!=="manager")return error(rid,403,"forbidden");
+      const rows=await db.prepare("SELECT id FROM agent_approval_proposals WHERE environment=? AND approver_id=? AND scope_id=? AND state<>'initializing' ORDER BY CASE WHEN state='pending' THEN 0 ELSE 1 END,expires_at DESC,id LIMIT 25")
+        .bind(environment,approverId,scopeId).all<{id:string}>();
+      const items=[];
+      for(const row of rows.results??[]){
+        const p=await store.get(environment,row.id);
+        if(!p||p.approverId!==approverId||p.toolId!==action.toolId||p.action!==action.action)continue;
+        const auth=await authorizeActorAction({scopeId:p.scopeId,resourceId:p.resourceId},humanDecision,deps,ctx);
+        if(auth.allowed&&auth.actor.actorType==="human"&&auth.actor.actorId===p.approverId)items.push(publicRecord(p));
+      }
+      return json({items});
+    }
+    const body=await readJsonBody(request,{maxBytes:16384});
+    if(!body.ok)return error(rid,body.status,body.code);
+    let result:AgentApprovalRecord|undefined,failed:unknown;
+    try{
+      if(propose)result=await service.propose(body.value,deps,ctx);
+      else{
+        const v=body.value;
+        if(!v||typeof v!=="object"||Array.isArray(v))return error(rid,400,"invalid_request");
+        const command=v as Record<string,unknown>;
+        if(Object.keys(command).length!==(decide?2:1)||typeof command.expectedRevision!=="number"||
+          !Number.isSafeInteger(command.expectedRevision)||command.expectedRevision<1)return error(rid,400,"invalid_request");
+        const id=match![1];
+        if(decide){
+          const d=command.decision;
+          if(d!=="approve"&&d!=="reject"&&d!=="revise")return error(rid,400,"invalid_request");
+          result=await service.decide(id,command.expectedRevision,d,deps,ctx);
+        }else result=await service.execute(id,command.expectedRevision,deps,ctx);
+      }
+    }catch(e){failed=e;}
+    // Persist the existing allow-listed audit records, including uncertain
+    // execution. Do not falsely report mutation rollback if this append fails.
+    const sink=new D1DurableAuditStore({db,environment});
+    for(const event of events)await sink.append(event);
+    if(failed!==undefined){
+      if(failed instanceof AgentApprovalError)return error(rid,statusFor(failed.code),failed.code);
+      return error(rid,503,"approval_unavailable");
+    }
+    if(!result)return error(rid,503,"approval_unavailable");
+    return json(publicRecord(result));
+  }catch{return error(rid,503,"approval_unavailable");}
+}
