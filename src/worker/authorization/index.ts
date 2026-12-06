@@ -7,3 +7,5 @@ export * from "./actor-registry";
 export * from "./actor-search";
 export * from "./oauth-agent-resource";
 export * from "./oauth-read-http";
+export * from "./agent-approval";
+export * from "./agent-approval-store";

@@ -323,3 +323,45 @@ OAuth code only when CI passes. It does not exercise MCP JSON-RPC transport,
 external AS or a real ChatGPT/Claude Code login. #273 remains separate; B4
 completion depends on evidence of the required Host compatibility, not merely
 a local SDK test or source review. No real credentials or external requests.
+
+
+### Human approval for Agent actions (#279 Phase 1)
+
+Risk is a server-registered contract: read follows existing authorization,
+write and approval require human approval, destructive is human-only.
+Only write is executable in this initial opt-in reference boundary.
+Use the existing Actor Guard and WorkflowService with a reserved single-step
+human workflow definition (no generic workflow transition access, no agent
+delegation of approval). The requester is the agent's authenticated delegated
+user; the fixed approver must be a different authorized human.
+
+An insert-only proposal fixes environment, agent/instance/client/requester,
+scope/target, action/tool/policy version, expected target version, validated
+bounded JSON parameters, reason, expiry and approver. The server binds its
+workflow instance. The decision requires the observed proposal revision,
+current human authorization, the exact assigned human and original workflow
+versions. Reject/return are non-executable; revision means a NEW proposal.
+Workflow completion alone does not authorize execution. If binding/decision
+writes fail after workflow persistence, the proposal remains non-executable
+and requires reconciliation; no synthesized approval or automatic retry.
+
+The execution guard checks the same current Agent identity and scope,
+approved state/decision, exact bound completed workflow, definition version,
+expiry and authoritative target version, then atomically claims the approved
+proposal. It checks current authorization again before invoking only the
+registered business adapter with a frozen snapshot and stable execution key.
+The adapter MUST enforce the fixed expected target version and operation mode
+at its mutation boundary and reuse existing #38 idempotency. Preflight reads
+do not replace an atomic business CAS. Failure after claim is unknown (or
+stuck executing if persistence fails); never recycle a claim or retry blindly.
+Audit uses existing actor identity/correlation and proposal ID; excludes
+parameter/reason bodies and downstream exception text.
+
+This Phase 1 implements the reusable service/store port and an in-memory
+reference with single-process atomic transitions. It is NOT a distributed
+or durable approval store, deployed route, human UI, or production mutation.
+Phase 2 must implement durable D1 constraints/CAS and reconcile workflow
+binding, decision and execution outcome failures, including current actor
+revocation, expiry and duplicate execution across instances. Phase 3 exposes
+authenticated human-only decision API/UI with origin/CSRF/mutation and audit
+guards and browser acceptance. No external Host, AS, remote database or delivery.
