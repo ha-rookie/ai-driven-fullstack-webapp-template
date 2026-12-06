@@ -33,6 +33,19 @@ export class D1AgentTaskStore implements AgentTaskStore {
     if(!local(environment))return null;
     return this.row("SELECT * FROM agent_tasks WHERE environment=? AND task_id=?",environment,taskId);
   }
+  /** Exact owner and target candidate selection; caller must reauthorize each projection. */
+  async queryIds(environment:string,owner:AgentTaskRecord["actor"],scopeId:string,resourceId:string,
+    toolId:string,action:string,limit:number,after?:string):Promise<string[]>{
+    if(!local(environment)||!Number.isSafeInteger(limit)||limit<1||limit>26)
+      throw new AgentTaskError("invalid_input");
+    const rows=await this.db.prepare(`SELECT task_id FROM agent_tasks
+      WHERE environment=? AND agent_id=? AND instance_id=? AND client_id=? AND requester_id=?
+      AND scope_id=? AND resource_id=? AND tool_id=? AND action=? AND mode='write' AND task_id>?
+      ORDER BY task_id ASC LIMIT ?`).bind(environment,owner.actorId,owner.agentInstanceId,owner.clientId,
+      owner.delegatedUserId,scopeId,resourceId,toolId,action,after??"",limit).all<{task_id:string}>();
+    if(!rows.success||!rows.results)throw new AgentTaskError("execution_unknown");
+    return rows.results.map(r=>r.task_id);
+  }
   async insertOrGet(r:AgentTaskRecord):Promise<AgentTaskRecord>{
     if(!local(r.environment)||r.approvalId||r.revision!==1)throw new AgentTaskError("invalid_input");
     await verifyAsyncJobEnvelope(r.envelope);

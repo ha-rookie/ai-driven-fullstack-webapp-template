@@ -17,6 +17,7 @@ import { handleExampleResourceApi } from "./worker/example-resource-api";
 import { handleMyPreferencesApi } from "./worker/user-preferences-api";
 import { handleMyNotificationPreferencesApi } from "./worker/notification-preferences-api";
 import { handleLocalAgentApprovalApi } from "./worker/agent-approval-api";
+import { handleLocalAgentTaskApi } from "./worker/agent-task-api";
 import { handleLocalAgentClientManagementApi } from "./worker/agent-client-management-api";
 import { D1UserPreferencesStore } from "./worker/d1-user-preferences-store";
 import { workhubUserPreferencePolicy } from "./shared/user-preferences";
@@ -267,6 +268,8 @@ export default {
     const notificationPreferencesResponse = await handleMyNotificationPreferencesApi(request, env, requestContext.requestId);
     if (notificationPreferencesResponse) return api(notificationPreferencesResponse);
 
+    const agentTaskResponse = await handleLocalAgentTaskApi(request, env, requestContext, consoleAuditLogger);
+    if (agentTaskResponse) return api(agentTaskResponse);
     const agentApprovalResponse = await handleLocalAgentApprovalApi(request, env, requestContext, sessionPolicy, consoleAuditLogger);
     if (agentApprovalResponse) return api(agentApprovalResponse);
     const clientManagementResponse = await handleLocalAgentClientManagementApi(request, env, requestContext, sessionPolicy);
