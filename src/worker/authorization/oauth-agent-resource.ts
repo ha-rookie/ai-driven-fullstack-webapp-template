@@ -32,7 +32,7 @@ const httpsUrl = (value: string): URL => {
 const scopePattern = /^[\x21\x23-\x5B\x5D-\x7E]{1,128}$/;
 const opaqueId = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= 512 &&
-    !/[\x00-\x1F\x7F]/.test(value);
+    ![...value].some(character => { const code = character.charCodeAt(0); return code < 32 || code === 127; });
 const grantId = (value: unknown): value is string =>
   typeof value === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(value);
 
