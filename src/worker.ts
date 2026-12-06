@@ -19,6 +19,7 @@ import { handleMyNotificationPreferencesApi } from "./worker/notification-prefer
 import { handleLocalAgentApprovalApi } from "./worker/agent-approval-api";
 import { handleLocalAgentTaskApi } from "./worker/agent-task-api";
 import { handleLocalDecisionTriageApi } from "./worker/decision-triage-api";
+import { handleLocalMcpHttp } from "./worker/mcp-http";
 import { handleLocalAiControlApi } from "./worker/administration/ai-control-api";
 import { handleLocalAgentClientManagementApi } from "./worker/agent-client-management-api";
 import { D1UserPreferencesStore } from "./worker/d1-user-preferences-store";
@@ -62,6 +63,7 @@ interface Env {
   SESSION_IDLE_TIMEOUT_SECONDS?: string;
   SESSION_TOUCH_INTERVAL_SECONDS?: string;
   WORKHUB_DEMO_MODE?: string;
+  WORKHUB_MCP_ENABLED?: string;
   WORKHUB_FREE_AUTH_MODE?: string;
   GOOGLE_OIDC_CLIENT_ID?: string;
   GOOGLE_OIDC_CLIENT_SECRET?: string;
@@ -272,6 +274,8 @@ export default {
 
     const aiControlResponse = await handleLocalAiControlApi(request, env, requestContext, sessionPolicy);
     if (aiControlResponse) return api(aiControlResponse);
+    const mcpResponse = await handleLocalMcpHttp(request, env, requestContext, consoleAuditLogger);
+    if (mcpResponse) return api(mcpResponse);
     const decisionTriageResponse = await handleLocalDecisionTriageApi(request, env, requestContext, consoleAuditLogger);
     if (decisionTriageResponse) return api(decisionTriageResponse);
     const agentTaskResponse = await handleLocalAgentTaskApi(request, env, requestContext, consoleAuditLogger);
