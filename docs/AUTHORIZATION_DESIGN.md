@@ -291,3 +291,35 @@ https://ts.sdk.modelcontextprotocol.io/v2/clients/oauth . The local execution
 environment could not resolve npm registry DNS, so installing and locking the
 actual SDK is deferred. Preserve #273 transport and #279 approval sequencing;
 actual SDK/Host compatibility evidence is still required for B4.
+
+
+### Official MCP SDK host-side OAuth integration (#278 Phase 5)
+
+An opt-in reference client in examples/reuse/agent-oauth-client.ts composes the
+official @modelcontextprotocol/client 2.4.0 SDK auth and challenge parser.
+The host supplies its protected resource URL, OAuth provider/storage, bounded
+fetch adapter, browser hand-off and trusted pending callback state. SDK drives
+discovery, PKCE, resource indicator, issuer validation and token exchange;
+the example validates the expected metadata route and callback state/origin
+and does not duplicate these protocol mechanisms. The provider owns secure
+storage and one-time login session lifecycle. No worker runtime dependency or
+live endpoint is added.
+
+The execution environment cannot resolve npm registry DNS. The seven new
+dev-only package-lock entries were assembled from the official MCP servers
+lockfile at e849e7cd19678b358ec1cd0465a74e122b6443c1 and cross-checked with the
+official inspector lockfile at 20660ba5501e9a2637f46301782fdb4c595cad7e
+(same-version integrity records agree; servers versions selected where
+different). Existing lock entries are unchanged; all new artifacts are
+registry.npmjs.org URLs with SHA-512 integrity. Existing Lockfile Integrity CI
+must verify npm ci --ignore-scripts, npm ls and unchanged manifests, plus
+existing supply-chain and required test gates. No assertion of npm-generated
+lockfile or successful installation before those gates.
+
+Two SDK-driven tests extend the existing in-process AS/resource fixture:
+SDK discovery/PKCE and callback exchange, authorized resource read and
+revocation; state and issuer mismatch denial. This exercises actual SDK
+OAuth code only when CI passes. It does not exercise MCP JSON-RPC transport,
+external AS or a real ChatGPT/Claude Code login. #273 remains separate; B4
+completion depends on evidence of the required Host compatibility, not merely
+a local SDK test or source review. No real credentials or external requests.
