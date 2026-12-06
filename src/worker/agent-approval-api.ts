@@ -4,7 +4,7 @@ import { AgentApprovalService, AgentApprovalError, D1AgentApprovalStore, D1Agent
 import { D1WorkflowStore } from "./workflow/d1-store";
 import { D1OperationModeStore } from "../infrastructure/d1-operation-mode-store";
 import { findExampleResourceScopeId } from "../infrastructure/d1-example-resource-scope";
-import { createApprovedRenameAdapter, approvedRenameAction, validApprovedRenameParams } from "../../examples/reuse/agent-approved-rename";
+import { createApprovedRenameAdapter, approvedRenameAction, validApprovedRenameParams } from "./authorization/agent-approved-rename";
 import { D1DurableAuditStore, type AuditEvent, type AuditLogger, type RequestContext } from "./audit";
 import { readJsonBody, apiErrorResponse, requireCsrfProtection, csrfGuardFailureResponse } from "./http";
 import { OperationModeGuard, operationModeRejectionResponse } from "./http/operation-mode";
