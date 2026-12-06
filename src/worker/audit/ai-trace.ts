@@ -14,7 +14,7 @@ export type AiAuditErrorCategory = typeof AI_AUDIT_ERRORS[number];
  * task/run IDs are issued by the application, never copied from prompts,
  * provider payloads, credentials, or client-supplied correlation fields. */
 export interface AiAuditTrace {
-  readonly stage:"authorization"|"proposal"|"decision"|"execution"|"provider";
+  readonly stage:"authorization"|"proposal"|"decision"|"execution"|"provider"|"task";
   readonly agentId:string;
   readonly agentInstanceId:string;
   readonly clientId:string;
@@ -60,12 +60,13 @@ export function projectAiAuditTrace(raw:unknown,actor:AuditActorIdentity|undefin
     };
     const stage=get("stage"),agentId=get("agentId"),agentInstanceId=get("agentInstanceId"),
       clientId=get("clientId"),delegatedUserId=get("delegatedUserId"),toolId=get("toolId"),operation=get("operation");
-    if(!enumOf(stage,["authorization","proposal","decision","execution","provider"] as const)||
+    if(!enumOf(stage,["authorization","proposal","decision","execution","provider","task"] as const)||
       !id(agentId)||!id(agentInstanceId)||!id(clientId)||!id(delegatedUserId)||!id(toolId)||!id(operation))return undefined;
     const approvalId=get("approvalId"),approverId=get("approverId"),approvalOutcome=get("approvalOutcome"),
       risk=get("risk"),providerId=get("providerId"),modelId=get("modelId"),taskId=get("taskId"),runId=get("runId"),
       errorCategory=get("errorCategory"),latencyMs=get("latencyMs"),inputUnits=get("inputUnits"),outputUnits=get("outputUnits");
     if([approvalId,approverId,providerId,modelId,taskId,runId].some(v=>v!==undefined&&!id(v)))return undefined;
+    if(stage==="task"&&(!id(taskId)||!id(runId)))return undefined;
     if((providerId===undefined)!==(modelId===undefined)||
       (approvalId===undefined)!==(approverId===undefined)||
       (approvalOutcome!==undefined&&approvalId===undefined)||
