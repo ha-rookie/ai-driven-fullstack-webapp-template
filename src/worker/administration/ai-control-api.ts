@@ -1,0 +1,67 @@
+import {D1OperationModeStore,AI_OPERATION_KEYS,type AiOperationKey} from "../../infrastructure/d1-operation-mode-store";
+import {isSafeOperationMetadata} from "../../domain/operation-mode";
+import {findScopeMembership,resolveHumanActor} from "../authorization";
+import {prepareDurableAuditRecord} from "../audit/durable-audit-store";
+import type {RequestContext} from "../audit";
+import type {SessionPolicy} from "../auth";
+import {apiErrorResponse,readJsonBody,requireCsrfProtection,csrfGuardFailureResponse} from "../http";
+import {OperationModeGuard,operationModeRejectionResponse} from "../http/operation-mode";
+import {isWorkhubDemoEnabled} from "../workhub-login";
+
+const path="/api/admin/ai-control",scopeId="workhub-company";
+export async function handleLocalAiControlApi(request:Request,
+  env:{DB:D1Database;RUNTIME_ENVIRONMENT?:string;WORKHUB_DEMO_MODE?:string},
+  ctx:RequestContext,sessionPolicy:SessionPolicy):Promise<Response|null>{
+  const url=new URL(request.url);
+  if(url.pathname!==path)return null;
+  const error=(status:number,code:string)=>{
+    const r=apiErrorResponse({status,code,message:"AI control request cannot be completed; reload current state"},ctx.requestId);
+    r.headers.set("cache-control","no-store");return r;
+  };
+  if(!["localhost","127.0.0.1","[::1]"].includes(url.hostname)||
+    (env.RUNTIME_ENVIRONMENT!==undefined&&env.RUNTIME_ENVIRONMENT!=="local")||
+    !isWorkhubDemoEnabled("local",env.WORKHUB_DEMO_MODE))return error(404,"not_found");
+  if(request.method!=="GET"&&request.method!=="PATCH")return error(405,"method_not_allowed");
+  if(url.search)return error(400,"invalid_request");
+  if(request.headers.has("authorization"))return error(403,"forbidden");
+  try{
+    const db=env.DB,environment="local",store=new D1OperationModeStore(db,environment);
+    const actor=await resolveHumanActor(request,db,new Date(),sessionPolicy);
+    if(!actor)return error(401,"authentication_required");
+    if(actor.type!=="human"||actor.status!=="active"||
+      (await findScopeMembership(db,actor.userId,scopeId))?.role!=="system_admin")return error(403,"forbidden");
+    const mode=await new OperationModeGuard(store,{environment,retryAfterSeconds:30}).check(request);
+    if(!mode.allowed)return operationModeRejectionResponse(mode,ctx.requestId);
+    const view=async()=>Response.json({state:await store.readAiControl()},{headers:{"cache-control":"no-store"}});
+    if(request.method==="GET")return view();
+    const csrf=await requireCsrfProtection(request);
+    if(!csrf.allowed)return csrfGuardFailureResponse(csrf,ctx.requestId);
+    const body=await readJsonBody(request,{maxBytes:4096});
+    if(!body.ok)return error(body.status,body.code);
+    const v=body.value;
+    if(!v||typeof v!=="object"||Object.getPrototypeOf(v)!==Object.prototype)return error(400,"invalid_request");
+    const cmd=v as Record<string,unknown>;
+    if(Object.keys(cmd).sort().join(",")!=="enabled,expectedVersion,key,reason,targetEnvironment"||
+      cmd.targetEnvironment!=="local"||!AI_OPERATION_KEYS.includes(cmd.key as AiOperationKey)||
+      typeof cmd.enabled!=="boolean"||typeof cmd.expectedVersion!=="number"||!Number.isSafeInteger(cmd.expectedVersion)||
+      cmd.expectedVersion<1||!isSafeOperationMetadata(cmd.reason,200))return error(400,"invalid_request");
+    const key=cmd.key as AiOperationKey, before=await store.readAiControl();
+    if(before.version!==cmd.expectedVersion||before[key]===cmd.enabled)return error(409,"ai_control_conflict");
+    const receipt=await prepareDurableAuditRecord({...ctx,category:"mutation",action:cmd.enabled?"ai_control.resume":"ai_control.stop",
+      outcome:"success",actorId:actor.userId,actorIdentity:{actorType:"human",actorId:actor.userId},
+      scopeId,resourceType:"ai_operation_control",resourceId:key,reason:cmd.reason},environment);
+    const audit=db.prepare(`INSERT INTO durable_audit_events(id,environment,occurred_at,request_id,category,action,outcome,
+      actor_id,scope_id,resource_type,resource_id,record_json,record_sha256,created_at)
+      VALUES(?,CASE WHEN changes()=1 THEN ? ELSE NULL END,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(
+      receipt.id,environment,receipt.occurredAt,receipt.record.requestId,receipt.record.category,receipt.record.action,
+      receipt.record.outcome,actor.userId,scopeId,"ai_operation_control",key,receipt.recordJson,receipt.recordSha256,receipt.occurredAt);
+    try{
+      await store.updateAiControl({key,enabled:cmd.enabled,expectedVersion:cmd.expectedVersion,actorId:actor.userId,
+        scopeId,reason:cmd.reason},audit);
+    }catch{
+      if((await store.readAiControl()).version!==cmd.expectedVersion)return error(409,"ai_control_conflict");
+      return error(503,"ai_control_unconfirmed");
+    }
+    return await view();
+  }catch{return error(503,"ai_control_unavailable");}
+}

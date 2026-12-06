@@ -73,7 +73,7 @@ export async function handleLocalAgentTaskApi(request:Request,
       loadEgressGrants:async(scope)=>scope===scopeId?[{scopeId,toolId:action.toolId,action:action.action,mode:"write"}]:[]};
     const deps=registeredAgentDependencies(request,registry,db,policy);
     const control=createLocalAiBoundary(env,mode,request);
-    const service=createLocalApprovedTask({db,environment,definition:{risk:"write",policyVersion:1,action,humanDecision,
+    const service=createLocalApprovedTask({db,environment,enforceAiStop:true,definition:{risk:"write",policyVersion:1,action,humanDecision,
       validateParams:validApprovedRenameParams},now,generateId:()=>crypto.randomUUID(),ttlMs:600000,
       mutationGate:{assertMutationAllowed:async()=>{if(!(await mode.check(request)).allowed)throw new Error("operation_mode");}},
       aiEffectGate:async(t,stage,actor,d,c)=>{

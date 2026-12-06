@@ -19,6 +19,7 @@ import { handleMyNotificationPreferencesApi } from "./worker/notification-prefer
 import { handleLocalAgentApprovalApi } from "./worker/agent-approval-api";
 import { handleLocalAgentTaskApi } from "./worker/agent-task-api";
 import { handleLocalDecisionTriageApi } from "./worker/decision-triage-api";
+import { handleLocalAiControlApi } from "./worker/administration/ai-control-api";
 import { handleLocalAgentClientManagementApi } from "./worker/agent-client-management-api";
 import { D1UserPreferencesStore } from "./worker/d1-user-preferences-store";
 import { workhubUserPreferencePolicy } from "./shared/user-preferences";
@@ -269,6 +270,8 @@ export default {
     const notificationPreferencesResponse = await handleMyNotificationPreferencesApi(request, env, requestContext.requestId);
     if (notificationPreferencesResponse) return api(notificationPreferencesResponse);
 
+    const aiControlResponse = await handleLocalAiControlApi(request, env, requestContext, sessionPolicy);
+    if (aiControlResponse) return api(aiControlResponse);
     const decisionTriageResponse = await handleLocalDecisionTriageApi(request, env, requestContext, consoleAuditLogger);
     if (decisionTriageResponse) return api(decisionTriageResponse);
     const agentTaskResponse = await handleLocalAgentTaskApi(request, env, requestContext, consoleAuditLogger);

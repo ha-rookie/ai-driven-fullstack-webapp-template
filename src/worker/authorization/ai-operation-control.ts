@@ -1,3 +1,4 @@
+import {D1OperationModeStore} from "../../infrastructure/d1-operation-mode-store";
 import {
   createEnvironmentFeatureFlagProvider,defineFeatureFlags,toFeatureFlagSettingKey,
   RuntimeConfigReader,type RuntimeEnvironment,
@@ -92,7 +93,7 @@ export const sameAiAgent=(a:AgentIdentity,b:AgentIdentity)=>
   a.actorId===b.actorId&&a.agentInstanceId===b.agentInstanceId&&a.clientId===b.clientId&&a.delegatedUserId===b.delegatedUserId;
 
 /** Read only fixed known settings from trusted Worker bindings, never secrets or request fields. */
-export function createLocalAiBoundary(env:object,operationMode:Pick<OperationModeGuard,"check">,request:Request){
+export function createLocalAiBoundary(env:{DB:D1Database},operationMode:Pick<OperationModeGuard,"check">,request:Request){
   return {
     async check(tool:AiControlTool,stage:AiControlStage,target:ActorResourceInput,deps:ActorGuardDependencies,ctx:RequestContext){
       const settings:Record<string,string|undefined>={};
@@ -100,8 +101,18 @@ export function createLocalAiBoundary(env:object,operationMode:Pick<OperationMod
         const key=toFeatureFlagSettingKey("local",flag),value:unknown=Reflect.get(env,key);
         if(value!==undefined)settings[key]=typeof value==="string"?value:"invalid";
       }
-      return createAiOperationControl({environment:"local",config:new RuntimeConfigReader({settings}),operationMode})
+      const decision=await createAiOperationControl({environment:"local",config:new RuntimeConfigReader({settings}),operationMode})
         .check(request,tool,stage,target,deps,ctx);
+      if(!decision.allowed||stage==="inspect"||stage==="cleanup")return decision;
+      try{
+        const state=await new D1OperationModeStore(env.DB,"local").readAiControl();
+        if(!state.global)return {allowed:false as const,reason:"global_disabled" as const};
+        if(!(tool==="example_resource.rename"?state.rename:state.triage))
+          return {allowed:false as const,reason:"tool_disabled" as const};
+        if((stage==="provider_invoke"||stage==="provider_publish")&&!state.provider)
+          return {allowed:false as const,reason:"provider_disabled" as const};
+        return decision;
+      }catch{return {allowed:false as const,reason:"unavailable" as const};}
     },
   };
 }

@@ -1,3 +1,4 @@
+import {aiRenameFence} from "../../infrastructure/d1-operation-mode-store";
 import {verifyAsyncJobEnvelope} from "../../shared/async-job/async-job";
 import {AgentTaskError,type AgentTaskRecord,type AgentTaskStore} from "./lifecycle";
 type Gate=AgentTaskRecord["gate"];
@@ -25,7 +26,7 @@ async function map(r:Row):Promise<AgentTaskRecord>{
 }
 /** Only local/test metadata. #51 retains job state/lease/attempt authority. */
 export class D1AgentTaskStore implements AgentTaskStore {
-  constructor(private readonly db:D1Database){}
+  constructor(private readonly db:D1Database,private readonly enforceAiStop=false){}
   private async row(sql:string,...args:(string|number)[]):Promise<AgentTaskRecord|null>{
     const r=await this.db.prepare(sql).bind(...args).first<Row>();return r?map(r):null;
   }
@@ -49,16 +50,18 @@ export class D1AgentTaskStore implements AgentTaskStore {
   async insertOrGet(r:AgentTaskRecord):Promise<AgentTaskRecord>{
     if(!local(r.environment)||r.approvalId||r.revision!==1)throw new AgentTaskError("invalid_input");
     await verifyAsyncJobEnvelope(r.envelope);
-    await this.db.prepare(`INSERT INTO agent_tasks(environment,task_id,run_id,agent_id,instance_id,client_id,
+    const fence=this.enforceAiStop?" WHERE "+aiRenameFence("?","?"):" WHERE 1";
+    const inserted=await this.db.prepare(`INSERT INTO agent_tasks(environment,task_id,run_id,agent_id,instance_id,client_id,
       requester_id,scope_id,resource_id,tool_id,action,mode,submission_key,fingerprint,correlation_id,
       created_at,updated_at,expires_at,revision,gate)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?) ON CONFLICT(environment,submission_key) DO NOTHING`)
+      SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?${fence} ON CONFLICT(environment,submission_key) DO NOTHING`)
       .bind(r.environment,r.taskId,r.runId,r.actor.actorId,r.actor.agentInstanceId,r.actor.clientId,
         r.actor.delegatedUserId,r.target.scopeId,r.target.resourceId,r.envelope.payload.toolId,r.envelope.payload.action,
         r.mode,r.envelope.idempotencyKey,r.envelope.payloadFingerprint,r.envelope.correlationId??r.taskId,
-        r.envelope.requestedAt,r.updatedAt,r.expiresAt,r.gate).run();
+        r.envelope.requestedAt,r.updatedAt,r.expiresAt,r.gate,...(this.enforceAiStop?[r.environment,r.environment,r.actor.actorId]:[])).run();
+    if(!inserted.success)throw new AgentTaskError("execution_unknown");
     const actual=await this.row("SELECT * FROM agent_tasks WHERE environment=? AND submission_key=?",r.environment,r.envelope.idempotencyKey);
-    if(!actual)throw new AgentTaskError("execution_unknown");return actual;
+    if(!actual)throw new AgentTaskError(this.enforceAiStop?"forbidden":"execution_unknown");return actual;
   }
   async advance(environment:string,taskId:string,revision:number,gate:Gate,updatedAt:string):Promise<AgentTaskRecord|null>{
     if(!local(environment)||!valid(revision)||!["released","cancelled","expired"].includes(gate))return null;
@@ -68,7 +71,7 @@ export class D1AgentTaskStore implements AgentTaskStore {
       gate==="cancelled"?"gate IN ('ready','waiting_approval') AND expires_at>?":
       "gate IN ('ready','waiting_approval') AND expires_at<=?";
     return this.row(`UPDATE agent_tasks SET gate=?,updated_at=?,revision=revision+1
-      WHERE environment=? AND task_id=? AND revision=? AND updated_at<=? AND ${condition} RETURNING *`,
+      WHERE environment=? AND task_id=? AND revision=? AND updated_at<=? AND ${condition}${this.enforceAiStop&&gate==="released"?" AND "+aiRenameFence("agent_tasks.environment","agent_tasks.agent_id"):""} RETURNING *`,
       gate,updatedAt,environment,taskId,revision,updatedAt,n);
   }
   async bindApproval(environment:string,taskId:string,revision:number,approvalId:string,now:number):Promise<AgentTaskRecord|null>{
@@ -79,7 +82,7 @@ export class D1AgentTaskStore implements AgentTaskStore {
       AND expires_at>? AND updated_at<=?
       AND NOT EXISTS(SELECT 1 FROM agent_tasks x WHERE x.environment=t.environment AND x.approval_id=?)
       AND EXISTS(SELECT 1 FROM agent_approval_proposals p WHERE p.id=? AND ${match}
-        AND p.state IN ('pending','approved') AND p.expires_at>?) RETURNING *`,
+        AND p.state IN ('pending','approved') AND p.expires_at>?)${this.enforceAiStop?" AND "+aiRenameFence("t.environment","t.agent_id"):""} RETURNING *`,
       approvalId,at,environment,taskId,revision,now,at,approvalId,approvalId,now);
   }
   async releaseApproved(environment:string,taskId:string,revision:number,approvalId:string,approvalRevision:number,now:number):Promise<AgentTaskRecord|null>{
@@ -90,6 +93,6 @@ export class D1AgentTaskStore implements AgentTaskStore {
       AND expires_at>? AND updated_at<=?
       AND EXISTS(SELECT 1 FROM agent_approval_proposals p WHERE p.id=t.approval_id AND ${match}
         AND p.revision=? AND p.state='approved' AND p.decided_by=p.approver_id AND p.approver_id<>p.requester_id
-        AND p.expires_at>?) RETURNING *`,at,environment,taskId,revision,approvalId,now,at,approvalRevision,now);
+        AND p.expires_at>?)${this.enforceAiStop?" AND "+aiRenameFence("t.environment","t.agent_id"):""} RETURNING *`,at,environment,taskId,revision,approvalId,now,at,approvalRevision,now);
   }
 }

@@ -9,6 +9,7 @@ import { createApprovedRenameAdapter,approvedRenameAction,validApprovedRenamePar
 import type {AiEffectGate} from "../src/worker/authorization/ai-operation-control";
 import {createLocalApprovedTask} from "../src/worker/agent-task/local-approved-task";
 import {D1AgentTaskStore} from "../src/worker/agent-task/d1-store";
+import {D1OperationModeStore} from "../src/infrastructure/d1-operation-mode-store";
 import {D1DurableAuditStore} from "../src/worker/audit/durable-audit-store";
 
 type Statement={run:()=>Promise<unknown>;first:()=>Promise<unknown>;all:()=>Promise<unknown>;sync:()=>{success:boolean;meta:{changes:number}}};
@@ -28,12 +29,14 @@ function fixture(){
   sqlite.exec("PRAGMA foreign_keys=ON;");
   for(const m of ["0001_core","0002_auth_foundation","0003_authorization_foundation","0004_runtime_integrity",
     "0005_protected_boundary","0010_auditable_entity_fields","0011_soft_delete","0012_idempotency_store",
-    "0013_idempotency_response_replay","0015_operation_modes","0016_durable_audit_storage","0017_async_job_runs","0021_human_workflow","0043_agent_approval","0044_agent_tasks"])
+    "0013_idempotency_response_replay","0015_operation_modes","0016_durable_audit_storage","0017_async_job_runs","0021_human_workflow","0042_agent_identity","0043_agent_approval","0044_agent_tasks"])
     sqlite.exec(readFileSync("migrations/"+m+".sql","utf8"));
   sqlite.exec("INSERT INTO resource_scopes(id,name,created_at,updated_at) VALUES('scope-a','A','t','t'),('scope-b','B','t','t');"+
     "INSERT INTO example_resources(id,name,created_at,updated_at) VALUES('record-a','old','t','t');"+
     "INSERT INTO example_resource_scope_bindings VALUES('record-a','scope-a','t');"+
     "INSERT INTO operation_modes VALUES('test','normal',1,'t','user-a','test');");
+  sqlite.exec(readFileSync("migrations/0045_ai_operation_control.sql","utf8"));
+  sqlite.exec("INSERT INTO agent_identities VALUES('test','agent-a','active','[]');");
   let failDecision=false,failComplete=false,failBind=false;
   const db={prepare(sql:string){
     const s=sqlite.prepare(sql);
@@ -56,12 +59,12 @@ function fixture(){
     loadMembership:async(userId,scopeId)=>({userId,scopeId,role:userId==="user-a"?"editor":"reviewer"}),
     loadResourceAccess:async(_a,t)=>({scopeId:t.scopeId,allowed:true}),loadEgressGrants:async()=>[grant],
     audit:{write:()=>{}}};
-  const make=(aiEffectGate?:AiEffectGate)=>new AgentApprovalService({environment:"test",
+  const make=(aiEffectGate?:AiEffectGate,enforceAiStop=false)=>new AgentApprovalService({environment:"test",
     definition:{risk:"write",policyVersion:1,action,humanDecision,validateParams:validApprovedRenameParams},
-    store:new D1AgentApprovalStore(db),workflowStore:new D1WorkflowStore(db),mutationGate:{assertMutationAllowed:()=>{}},
+    store:new D1AgentApprovalStore(db,enforceAiStop),workflowStore:new D1WorkflowStore(db),mutationGate:{assertMutationAllowed:()=>{}},
     now:()=>now,generateId:()=>"id-"+(++ids),ttlMs:2000,resolveApprover:async()=>"reviewer-a",
-    aiEffectGate,loadTargetVersion:adapter.loadTargetVersion,execute:async(p,k,beforeEffect)=>{calls++;await adapter.execute(p,k,beforeEffect);}});
-  const makeTask=(aiEffectGate?:AiEffectGate)=>createLocalApprovedTask({aiEffectGate,db,environment:"test",definition:{risk:"write",policyVersion:1,action,humanDecision,validateParams:validApprovedRenameParams},
+    aiEffectGate,loadTargetVersion:adapter.loadTargetVersion,execute:async(p,k,beforeEffect)=>{calls++;await createApprovedRenameAdapter(db,()=>now,enforceAiStop).execute(p,k,beforeEffect);}});
+  const makeTask=(aiEffectGate?:AiEffectGate,enforceAiStop=false)=>createLocalApprovedTask({aiEffectGate,enforceAiStop,db,environment:"test",definition:{risk:"write",policyVersion:1,action,humanDecision,validateParams:validApprovedRenameParams},
     mutationGate:{assertMutationAllowed:()=>{}},now:()=>now,generateId:()=>"id-"+(++ids),ttlMs:2000,resolveApprover:async()=>"reviewer-a"});
   const approve=async()=>{const service=make();const p=await service.propose(command,deps,ctx);
     actor={type:"human",userId:"reviewer-a",status:"active"};
@@ -194,5 +197,41 @@ test("#282 stop observed at final approved rename adapter fence never mutates or
     assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM example_resource_changes").get()?.n,0);
     assert.equal(f.sqlite.prepare("SELECT state FROM idempotency_records").get()?.state,"in_progress");
     await assert.rejects(f.make().execute(p.id,p.revision,f.deps,ctx),/conflict|approval_required/);
+  }finally{f.sqlite.close();}
+});
+
+test("#282 durable AI flags fence task and proposal SQL even when the earlier guard allowed",async()=>{
+  const f=fixture();try{
+    const mode=new D1OperationModeStore(f.db,"test");
+    assert.equal((await mode.readAiControl()).global,true);
+    const stop:AiEffectGate=async()=>{f.sqlite.exec("UPDATE operation_modes SET ai_global_enabled=0");};
+    await assert.rejects(f.makeTask(stop,true).create(input,f.deps,ctx),/forbidden/);
+    await assert.rejects(f.make(stop,true).propose(command,f.deps,ctx),/conflict/);
+    assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM agent_tasks").get()?.n,0);
+    assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM agent_approval_proposals").get()?.n,0);
+    f.sqlite.exec("UPDATE operation_modes SET ai_global_enabled=1");
+    const t=await f.makeTask(undefined,true).create(input,f.deps,ctx);
+    const p=await f.make(undefined,true).propose(command,f.deps,ctx);
+    const l=await f.makeTask(undefined,true).bindApproval(t.taskId,t.revision,p.id,f.deps,ctx);
+    f.human();await f.make(undefined,true).decide(p.id,p.revision,"approve",f.deps,ctx);f.agent();
+    await assert.rejects(f.makeTask(stop,true).executeApproved(t.taskId,l.revision,f.deps,ctx),/conflict/);
+    assert.equal((await f.makeTask().get(t.taskId,f.deps,ctx)).released,false);
+    f.sqlite.exec("UPDATE operation_modes SET ai_global_enabled=1;UPDATE agent_identities SET status='disabled'");
+    await assert.rejects(f.makeTask(undefined,true).create({...input,submissionKey:"disabled-agent"},f.deps,ctx),/forbidden/);
+    assert.equal((await f.makeTask().cancel(t.taskId,l.revision,f.deps,ctx)).status,"cancelled");
+  }finally{f.sqlite.close();}
+});
+test("#282 atomic business rename fence catches stop after claim and prevents replay",async()=>{
+  const f=fixture();try{
+    const p=await f.approve();
+    let checks=0;
+    const gate:AiEffectGate=async(_t,stage)=>{if(stage==="execute"&&++checks===3)
+      f.sqlite.exec("UPDATE operation_modes SET ai_rename_enabled=0");};
+    await assert.rejects(f.make(gate,true).execute(p.id,p.revision,f.deps,ctx),/execution_unknown/);
+    assert.equal(f.sqlite.prepare("SELECT version FROM example_resources").get()?.version,1);
+    assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM example_resource_changes").get()?.n,0);
+    assert.equal((await f.store.get("test",p.id))?.state,"unknown");
+    f.sqlite.exec("UPDATE operation_modes SET ai_rename_enabled=1");
+    await assert.rejects(f.make(undefined,true).execute(p.id,p.revision,f.deps,ctx),/conflict|approval_required/);
   }finally{f.sqlite.close();}
 });

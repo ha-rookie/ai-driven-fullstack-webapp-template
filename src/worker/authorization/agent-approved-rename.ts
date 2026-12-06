@@ -14,7 +14,7 @@ const hash=async(value:string)=>Array.from(new Uint8Array(await crypto.subtle.di
   new TextEncoder().encode(value)))).map(b=>b.toString(16).padStart(2,"0")).join("");
 /** Opt-in neutral example, not mounted as a route. Shared existing business CAS
  * and idempotency storage. Do not expose this callback directly to a client. */
-export function createApprovedRenameAdapter(db:D1Database,now:()=>number){
+export function createApprovedRenameAdapter(db:D1Database,now:()=>number,enforceAiStop=false){
   return {
     loadTargetVersion:async(target:{scopeId:string;resourceId:string})=>
       await findExampleResourceScopeId(db,target.resourceId)===target.scopeId
@@ -45,7 +45,7 @@ export function createApprovedRenameAdapter(db:D1Database,now:()=>number){
       const result=await renameExampleResource(db,{id:p.resourceId,name:params.name,
         expectedVersion:p.targetVersion,changedAt,actorId:p.requesterId,
         approval:{environment:p.environment,proposalId:p.id,scopeId:p.scopeId,
-          idempotencyKey:key,fingerprint,action:p.action,now:mutationTime}});
+          idempotencyKey:key,fingerprint,action:p.action,now:mutationTime,enforceAiStop}});
       if(!result.ok)throw new Error("approved_rename_conflict");
       const completed=await completeIdempotencyRecord(db,{...identity,changedAt:new Date(now()).toISOString()});
       if(completed.kind!=="updated")throw new Error("approval_idempotency_unknown");
