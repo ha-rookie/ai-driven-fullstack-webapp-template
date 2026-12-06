@@ -16,6 +16,7 @@ import {
 import { handleExampleResourceApi } from "./worker/example-resource-api";
 import { handleMyPreferencesApi } from "./worker/user-preferences-api";
 import { handleMyNotificationPreferencesApi } from "./worker/notification-preferences-api";
+import { handleLocalAgentApprovalApi } from "./worker/agent-approval-api";
 import { D1UserPreferencesStore } from "./worker/d1-user-preferences-store";
 import { workhubUserPreferencePolicy } from "./shared/user-preferences";
 import { createWorkhubJobRecoveryRegistry } from "./reference/workhub/job-recovery";
@@ -264,6 +265,9 @@ export default {
 
     const notificationPreferencesResponse = await handleMyNotificationPreferencesApi(request, env, requestContext.requestId);
     if (notificationPreferencesResponse) return api(notificationPreferencesResponse);
+
+    const agentApprovalResponse = await handleLocalAgentApprovalApi(request, env, requestContext, sessionPolicy, consoleAuditLogger);
+    if (agentApprovalResponse) return api(agentApprovalResponse);
 
     const operationsOverviewResponse = await handleWorkhubOperationsOverviewApi(
       request, env, requestContext.requestId, { masterViewer: workhubMasterViewerOptions },
