@@ -1,0 +1,81 @@
+import {D1AgentRegistry,isCurrentAgent,registeredAgentDependencies,authorizeActorAction,
+  type ActorActionDefinition,type ActorGuardDependencies} from "./authorization";
+import {D1OperationModeStore} from "../infrastructure/d1-operation-mode-store";
+import {findExampleResourceScopeId} from "../infrastructure/d1-example-resource-scope";
+import {D1DurableAuditStore,type AuditLogger,type RequestContext} from "./audit";
+import {readJsonBody,apiErrorResponse} from "./http";
+import {OperationModeGuard,operationModeRejectionResponse} from "./http/operation-mode";
+import {resolveWorkhubRuntimeEnvironment,isWorkhubDemoEnabled} from "./workhub-login";
+import {createAuditedDecisionService} from "../server/ai/decision-audit";
+import {createLocalInquiryProvider,inquiryDefinition,inquirySafetyRule,localInquiryProviderId,
+  localInquiryModelId} from "../server/ai/local-inquiry-provider";
+
+const path="/api/local/decision-triage",scopeId="workhub-company";
+export const triageAction:ActorActionDefinition={toolId:"workhub.inquiry.classify",action:"workhub.inquiry:classify",
+  mode:"read",userPolicy:{"workhub.inquiry:classify":["employee"]}};
+const target=(v:unknown):v is string=>typeof v==="string"&&/^agent-approval-ref-[A-Za-z0-9._:-]{1,100}$/u.test(v);
+const noStore=(r:Response)=>{r.headers.set("cache-control","no-store");return r;};
+const error=(rid:string,status:number,code:string)=>noStore(apiErrorResponse({status,code,
+  message:status===503?"Classification unavailable; use ordinary business workflow":"Classification request cannot be completed"},rid));
+export function parseTriageInput(raw:unknown):{scopeId:string;resourceId:string;text:string}|null{
+  if(!raw||typeof raw!=="object"||Object.getPrototypeOf(raw)!==Object.prototype)return null;
+  const keys=Reflect.ownKeys(raw);
+  if(keys.length!==3||!["scopeId","resourceId","text"].every(k=>keys.includes(k)))return null;
+  const value=(k:string)=>Object.getOwnPropertyDescriptor(raw,k)?.value as unknown;
+  const s=value("scopeId"),r=value("resourceId"),t=value("text");
+  if(s!==scopeId||!target(r)||typeof t!=="string"||!t.trim()||t.length>8192)return null;
+  return {scopeId:s,resourceId:r,text:t};
+}
+export async function handleLocalDecisionTriageApi(request:Request,
+  env:{DB:D1Database;RUNTIME_ENVIRONMENT?:string;WORKHUB_DEMO_MODE?:string;WORKHUB_DECISION_PROVIDER_MODE?:string},
+  ctx:RequestContext,audit:AuditLogger):Promise<Response|null>{
+  const url=new URL(request.url);
+  if(url.pathname!==path)return null;
+  const rid=ctx.requestId;
+  if(!["localhost","127.0.0.1","[::1]"].includes(url.hostname)||
+    (env.RUNTIME_ENVIRONMENT!==undefined&&env.RUNTIME_ENVIRONMENT!=="local"))return error(rid,404,"not_found");
+  try{
+    const environment=resolveWorkhubRuntimeEnvironment(request,env.RUNTIME_ENVIRONMENT);
+    if(environment!=="local"||!isWorkhubDemoEnabled(environment,env.WORKHUB_DEMO_MODE))return error(rid,404,"not_found");
+    if(request.method!=="POST")return error(rid,405,"method_not_allowed");
+    if(url.search)return error(rid,400,"invalid_input");
+    if(request.headers.has("cookie"))return error(rid,403,"forbidden");
+    const body=await readJsonBody(request,{maxBytes:65536});
+    if(!body.ok)return error(rid,body.status,body.code);
+    const input=parseTriageInput(body.value);
+    if(!input)return error(rid,400,"invalid_input");
+    const db=env.DB,registry=new D1AgentRegistry(db,environment),now=()=>Date.now();
+    const sink=new D1DurableAuditStore({db,environment});
+    if(!isCurrentAgent(await registry.resolve(request),now())){
+      await sink.append({requestId:rid,method:request.method,path,category:"authentication",
+        action:"agent.authenticate",outcome:"failure",reason:"identity_unavailable"});
+      return error(rid,401,"authentication_required");
+    }
+    const mode=new OperationModeGuard(new D1OperationModeStore(db,environment),{environment,retryAfterSeconds:30});
+    const permitted=await mode.check(request);
+    if(!permitted.allowed)return operationModeRejectionResponse(permitted,rid);
+    const policy:Omit<ActorGuardDependencies,"resolveActor"|"loadMembership">={now,audit,
+      loadResourceAccess:async(_actor,t)=>({scopeId:t.scopeId,allowed:t.scopeId===scopeId&&target(t.resourceId)&&
+        await findExampleResourceScopeId(db,t.resourceId)===scopeId}),
+      loadEgressGrants:async(s)=>s===scopeId?[{scopeId,toolId:triageAction.toolId,action:triageAction.action,mode:"read"}]:[]};
+    const deps=registeredAgentDependencies(request,registry,db,policy);
+    const resource={scopeId:input.scopeId,resourceId:input.resourceId};
+    const auth=await authorizeActorAction(resource,triageAction,deps,ctx);
+    if(!auth.allowed||auth.actor.actorType!=="agent")return error(rid,403,"forbidden");
+    const actor=auth.actor;
+    const authorize=async()=>{
+      if(!(await mode.check(request)).allowed)return false;
+      const current=await authorizeActorAction(resource,triageAction,deps,ctx);
+      return current.allowed&&current.actor.actorType==="agent"&&current.actor.actorId===actor.actorId&&
+        current.actor.agentInstanceId===actor.agentInstanceId&&current.actor.clientId===actor.clientId&&
+        current.actor.delegatedUserId===actor.delegatedUserId;
+    };
+    const enabled=env.WORKHUB_DECISION_PROVIDER_MODE===undefined||env.WORKHUB_DECISION_PROVIDER_MODE==="local";
+    const service=createAuditedDecisionService(inquiryDefinition,{[localInquiryProviderId]:createLocalInquiryProvider},
+      enabled?{provider:localInquiryProviderId,model:localInquiryModelId,timeoutMs:1000}:{},
+      {sink,request:ctx,actor,...resource,toolId:triageAction.toolId,operation:triageAction.action});
+    const result=await service.decide(input.text,{authorize,rule:()=>inquirySafetyRule(input.text)});
+    if(result.route==="reject")return error(rid,403,"forbidden");
+    return noStore(Response.json(result));
+  }catch{return error(rid,503,"classification_unavailable");}
+}
