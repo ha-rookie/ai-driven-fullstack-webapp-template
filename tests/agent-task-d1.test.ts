@@ -111,7 +111,8 @@ test("#281 foreign target proposal and cancelled task cannot release",async()=>{
     const p=await f.make().propose(command,f.deps,ctx);
     const other=await f.makeTask().create({...input,resourceId:"other"},f.deps,ctx);
     await assert.rejects(f.makeTask().bindApproval(other.taskId,other.revision,p.id,f.deps,ctx),/not_found/);
-    const t=await f.makeTask().create(input,f.deps,ctx),l=await f.makeTask().bindApproval(t.taskId,t.revision,p.id,f.deps,ctx);
+    await assert.rejects(f.makeTask().create(input,f.deps,ctx),/conflict/);
+    const t=await f.makeTask().create({...input,submissionKey:"distinct-cancel-task"},f.deps,ctx),l=await f.makeTask().bindApproval(t.taskId,t.revision,p.id,f.deps,ctx);
     const c=await f.makeTask().cancel(t.taskId,l.revision,f.deps,ctx);
     assert.equal(c.status,"cancelled");
     f.human();await f.make().decide(p.id,p.revision,"approve",f.deps,ctx);f.agent();
