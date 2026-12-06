@@ -11,6 +11,7 @@ export interface DecisionAuditContext {
   readonly scopeId:string;readonly resourceId:string;
   readonly toolId:string;readonly operation:string;
   readonly now?:()=>number;readonly generateRunId?:()=>string;
+  readonly authorizeProviderPublication?:()=>Promise<boolean>;
 }
 export class DecisionAuditError extends Error {
   constructor(readonly phase:"before_invocation"|"result_unconfirmed"){
@@ -50,6 +51,8 @@ export function createAuditedDecisionService<C extends string>(definition:Decisi
       // A revoked grant after scoring must not publish even a read recommendation.
       if(await guards.authorize()!==true)result={...d,correlationId:request.requestId,
         route:"reject",source:"rule",errorCategory:"unauthorized"};
+      else if(result.source==="provider"&&context.authorizeProviderPublication&&!(await context.authorizeProviderPublication()))
+        result={...d,correlationId:request.requestId,route:"no_decision",source:"none",errorCategory:"unavailable"};
     }catch{
       result={...d,correlationId:request.requestId,route:"no_decision",source:"none",errorCategory:"unavailable"};
     }
