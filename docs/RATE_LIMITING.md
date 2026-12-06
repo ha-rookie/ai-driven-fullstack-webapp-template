@@ -146,3 +146,32 @@ The example assumes `limiter` has a production-safe shared store. The template d
 ## Tests
 
 Tests verify actor/IP and endpoint bucket separation, limit/reject behavior, fixed-window reset, local-store expiry cleanup, opaque storage keys, `429 + Retry-After`, safe Audit fields, invalid configuration rejection and store failure propagation. Existing local validation, lint, build and protected-boundary CI remain the integration gate.
+
+
+## Agent Rate Limit & Quota (#393), Phase 1
+
+Contract: https://github.com/ha-rookie/ai-driven-fullstack-webapp-template/issues/393#issuecomment-7457256892
+
+The server-only createAgentRateLimiter composes the existing RateLimitGuard / RateLimitStore, hash and HTTP rejection mapping. It adds an atomic rolling-quota and concurrency lease store contract rather than a second fixed-window engine. A trusted REST or MCP adapter supplies the current authorized actor, authoritative tenant and registered tool/risk; neither caller headers nor prompt/tool arguments select the identity, quota policy or bucket. The adapter must still enforce #278 authorization, #282 emergency stop, #279 approvals, #281 lifecycle and original idempotency; this contract grants no permission and never retries an effect.
+
+Independent dimensions, each partitioned by the trusted risk class:
+
+- Agent ID aggregates across instances, delegated users, tools and tenants.
+- Delegated User ID aggregates across agents and human operations that opt into this same policy. Ordinary human paths are not automatically wired.
+- Service ID is a separate reusable subject.
+- Tenant ID aggregates actors and tools within the tenant.
+- Tool ID aggregates actors within a tenant and registered tool.
+
+Opaque SHA-256 keys use versioned tuples, not raw IDs or credentials. A trusted registry supplies immutable policy thresholds for every configured risk; unconfigured risk fails closed. Risk classes are separate buckets, not interchangeable client options. Production policy changes, cross-risk shared budgets, dynamic administration, billing and token metering are not included. Limits in tests are synthetic, not recommended production defaults.
+
+**Burst** reuses existing fixed-window atomic increment. Each admitted attempt consumes all checked dimensions, sequentially; if a later dimension rejects, earlier burst counts remain consumed. Retries are new attempts, no refund and no automatic retry. Fixed windows permit bursts around the boundary; do not describe them as exact rolling windows.
+
+**Rolling quota** counts successful reservations in the previous configured interval (not provider tokens or actual billable units). The shared adapter checks every bucket and reserves all or none in one atomic acquire with the concurrency decision. At time t an event expires exactly at its recorded expiry; releasing a lease does not refund usage. Rejected rolling/concurrency acquire creates no reservation. Retention is bounded by configured window. Changing a policy in live operation needs explicit state/retention transition design; Phase 1 uses one stable policy for a store/risk namespace.
+
+**Concurrency** reserves one slot per applicable dimension and returns a server-generated opaque lease, with owner binding and bounded expiry (1–300 seconds). Release is owner-checked and idempotent, not exposed to clients. Expiry is recovery for abandoned work, not termination of a running effect; a runtime adapter must bound work to the lease deadline or keep uncertain work fenced. No assertion of distributed concurrency or strict maximum in-flight effects after an uncooperative runtime exceeds a lease. Do not replay an uncertain mutation.
+
+Provider-neutral AgentQuotaStore extends RateLimitStore. Shared adapters must implement atomic all-dimension acquire, owner-checked release, correct time/order, and reject invalid/unavailable state. LocalAgentQuotaStore is deterministic single-isolate Local/Test only and refuses Preview/Production construction; it is not a deployed shared limiter. It prunes expired rolling events and leases, rejects clock regression and caps retained rolling events/leases; existing burst memory behavior is inherited. A persistent shared adapter is the next implementation slice, not a second administration plane. Cloudflare mapping is possible through the contract, not implemented or activated.
+
+Exceeded burst/quota/concurrency decisions reuse existing 429 and positive Retry-After. Retry-After is the earliest relevant expiry/window bound, not a guarantee the next attempt succeeds. Store/config/clock failures and malformed responses yield unavailable (trusted adapter maps 503); do not fail open. The existing Audit event helper returns bounded dimension/reason and #280 actor/tool/risk/error metadata, never the lease/bucket key or raw input. Durable append on actual rejection is required in the integration slice before reporting a successful throttle response. No new audit store. MCP transport #273 and metering #394 are separate.
+
+Phase 1 provides executable provider-neutral contracts and deterministic Local/Test adapter/tests. Actual REST admission, shared Local persistence, effect/deadline control, durable audit, and real Workerd proof remain Phase 2. No remote environment, production rules, real provider, payment, delivery or export changes.
