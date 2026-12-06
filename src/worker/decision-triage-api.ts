@@ -75,7 +75,7 @@ export async function executeLocalDecisionTriage(request:Request,env:LocalDecisi
     const db=env.DB,registry=new D1AgentRegistry(db,environment),now=()=>Date.now();
     const sink=new D1DurableAuditStore({db,environment});
     if(!isCurrentAgent(await registry.resolve(request),now())){
-      await sink.append({requestId:rid,method:request.method,path,category:"authentication",
+      await sink.append({requestId:rid,method:request.method,path:ctx.path,category:"authentication",
         action:"agent.authenticate",outcome:"failure",reason:"identity_unavailable"});
       return error(rid,401,"authentication_required");
     }
