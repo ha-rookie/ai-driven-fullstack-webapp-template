@@ -87,6 +87,7 @@ export async function handleLocalDecisionTriageApi(request:Request,
         authorizeProviderPublication:()=>check("provider_publish")});
     const result=await service.decide(input.text,{authorize,rule:()=>inquirySafetyRule(input.text)});
     if(result.route==="reject")return error(rid,403,"forbidden");
+    if(!(await check("start")))return error(rid,403,"forbidden");
     if(result.source==="provider"&&!(await check("provider_publish")))return error(rid,503,"classification_unavailable");
     return noStore(Response.json(result));
   }catch{return error(rid,503,"classification_unavailable");}
