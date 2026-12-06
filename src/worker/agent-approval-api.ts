@@ -56,7 +56,7 @@ export async function handleLocalAgentApprovalApi(request:Request,
     if(!list&&!propose&&!decide&&!execute)return error(rid,405,"method_not_allowed");
     const agentPath=propose||execute;
     const db=env.DB,registry=new D1AgentRegistry(db,environment);
-    const store=new D1AgentApprovalStore(db),now=()=>Date.now();
+    const store=new D1AgentApprovalStore(db,true),now=()=>Date.now();
     // Mixed credentials are rejected; neither path can fall back to the other.
     if(agentPath?request.headers.has("cookie"):request.headers.has("authorization"))
       return error(rid,403,"forbidden");
@@ -88,7 +88,7 @@ export async function handleLocalAgentApprovalApi(request:Request,
     const deps:ActorGuardDependencies=agentPath?registeredAgentDependencies(request,registry,db,policy):
       {...policy,resolveActor,loadMembership:(id,scope)=>findScopeMembership(db,id,scope)};
     const control=createLocalAiBoundary(env,mode,request);
-    const adapter=createApprovedRenameAdapter(db,now);
+    const adapter=createApprovedRenameAdapter(db,now,true);
     const service=new AgentApprovalService({environment,store,workflowStore:new D1WorkflowStore(db),
       definition:{risk:"write",policyVersion:1,action,humanDecision,validateParams:validApprovedRenameParams},
       now,generateId:()=>crypto.randomUUID(),ttlMs:600000,
