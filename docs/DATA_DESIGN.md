@@ -232,3 +232,7 @@ Detailed procedures are defined in `docs/PERFORMANCE_CAPACITY.md`.
 ## Personalization storage (#292)
 
 Migration 0040 creates owner/environment scoped Favorites, Pinned placement aggregates and Recent records. Atomic count/unique constraints, placement CAS and bounded history are specified in [PERSONALIZATION_DESIGN.md](PERSONALIZATION_DESIGN.md). These tables store opaque references only. Local D1 tests apply the migration; no remote application or scheduled cleanup is authorized by this change.
+
+## Agent approval persistence (#279)
+
+Migration 0043 adds environment-scoped immutable proposal snapshots, workflow binding, revision/state CAS and terminal execution claims. See AUTHORIZATION_DESIGN.md. Local-first; remote application remains separately gated.

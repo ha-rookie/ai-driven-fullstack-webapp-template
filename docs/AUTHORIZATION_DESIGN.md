@@ -365,3 +365,30 @@ binding, decision and execution outcome failures, including current actor
 revocation, expiry and duplicate execution across instances. Phase 3 exposes
 authenticated human-only decision API/UI with origin/CSRF/mutation and audit
 guards and browser acceptance. No external Host, AS, remote database or delivery.
+
+
+### Durable Agent approval (#279 Phase 2)
+Migration 0043 adds environment-keyed immutable proposal snapshots, a fixed
+workflow binding, independent human decision and monotonically increasing
+revision. D1 UPDATE RETURNING predicates enforce state, revision, expiry,
+assigned approver and recorded WorkflowService transition/work item evidence.
+The one-use claim is shared across store instances; no claim recycling.
+The read-only inspect contract distinguishes interrupted binding/decision,
+workflow mismatch and unconfirmed execution without fabricating approval.
+Interrupted workflow and proposal writes remain non-executable; authorized
+manual reconciliation is required. No automatic promotion or retry.
+
+The opt-in example approved rename composes the existing example resource CAS
+and #38 D1 idempotency store. A bounded stable key/fingerprint is derived from
+the fixed proposal, never from caller-supplied mutation parameters. The
+existing rename update additionally predicates on current scope, normal
+operation mode, claimed proposal, target version, fixed name, expiry and
+idempotency reservation. The resource and change record remain in one D1
+batch. Idempotency reservation, business batch and approval/outcome updates
+are separate boundaries: after uncertainty leave the claim non-reusable and
+reservation as evidence. This is at-most-once invocation with explicit
+unknown outcomes, NOT distributed exactly-once. No route registration or
+external effects; no remote migration. Local SQL integration tests exercise
+real workflow, approval, business CAS and idempotency SQL via isolated SQLite;
+the required CI applies all migrations to Local D1. Human API/UI and
+operator reconciliation UX are subsequent scope.
