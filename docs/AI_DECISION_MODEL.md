@@ -1,0 +1,15 @@
+# AI Decision Model Foundation (#283)
+
+Phase 1 change contract: https://github.com/ha-rookie/ai-driven-fullstack-webapp-template/issues/283#issuecomment-7454515411
+
+## Responsibility boundary
+
+A Decision Provider supplies a distribution over an explicit finite set of choice IDs. It never grants authorization, chooses its own threshold, invokes a tool, writes a business record or makes a final approval. A trusted server caller must check current authorization, security and deterministic legal policy before invoking this service. The mandatory rule callback returns deny, review, resolved choice or undecided; deny/review/resolved do not call the provider. Guard or rule exceptions fail closed. Only undecided cases may reach the optional provider. Normal business paths do not require a provider.
+
+Use case configuration is server-owned: decision ID/version, choices (2–16), risk, auto-route choice allowlist, threshold (0–1), minimum lead (0–1), model/provider registered aliases and deadline (1–30000 ms). Input is text, 1–8192 characters; correlation ID is server-issued. No provider credentials, raw prompt logging, SDK types, default provider, implicit fallback or retries. External egress authorization remains separate; Phase 1 includes no external adapter.
+
+Provider output is untrusted: exactly one finite probability per configured choice, no missing/duplicate/extra choices, sum within 0.000001 of 1. Probabilities are provider estimates, not empirically calibrated guarantees. The boundary picks the highest score itself. The policy requires a unique winner, threshold inclusive, minimum lead inclusive, read risk and explicit choice allowlist for an automatic route. Low confidence, ties, non-allowlisted choices, write/approval/destructive risk route to human review. A deterministic rule's resolved choice follows the same risk and allowlist restriction, but does not require AI confidence. Auto is a recommendation of a bounded classification route, never execution permission. Rule denial returns reject; provider absence/timeout/invalid output returns no_decision. Caller must still invoke existing authorization, approval (#279), task (#281) and business service boundaries before any actual action.
+
+## Implementation and limits
+
+Server-only `src/server/ai/decision.ts` exports typed contract, deterministic fake, configured provider selection and independent policy evaluation. Use existing #277 safe error categories. Each invocation calls the selected adapter at most once. Deadline aborts its signal and stops waiting; an adapter ignoring AbortSignal may continue, so never automatically retry or switch providers. Output includes only bounded metadata and normalized distribution, no input/raw error or provider body. The next slice integrates existing #280/#44 audit metadata and actual Local WORKHUB reference. No new audit store, migration, live provider, payment, remote or production threshold changes. Original acceptance remains unconfirmed until merged evidence.
