@@ -18,7 +18,7 @@ function fixture(){
     "INSERT INTO agent_clients VALUES('local',"+quote(client)+",'active',"+quote(grants)+");"+
     "INSERT INTO agent_connections VALUES('local',"+quote(connection)+","+quote(agent)+","+quote(instance)+","+quote(client)+",'workhub-demo-aoi','active',1);"+
     "INSERT INTO agent_credentials VALUES('local',"+quote(hash)+","+quote(connection)+","+(Date.now()+600000)+",'active',"+quote(grants)+");");
-  return {resource,connection,token};
+  return {resource,connection,token,agent};
 }
 const login=async(page:Page,id:"aoi"|"ren"|"kai")=>{
   await page.goto("/");
@@ -139,5 +139,93 @@ test("#282 actual Workerd durable stop/resume, atomic audit and ordinary expense
     }
     await api.dispose();await human.close();
     sql("UPDATE agent_connections SET consent_active=0 WHERE environment='local' AND id="+quote(f.connection));
+  }
+});
+
+test("#282 actual Workerd individual agent stop/resume, isolation, stale CAS and audit rollback",async({page,browser,playwright,baseURL})=>{
+  test.setTimeout(240000);
+  const a=fixture(),b=fixture(),revoked=fixture();
+  const api=await playwright.request.newContext({baseURL,extraHTTPHeaders:{authorization:"Bearer "+a.token}});
+  const other=await playwright.request.newContext({baseURL,extraHTTPHeaders:{authorization:"Bearer "+b.token}});
+  const human=await browser.newContext({baseURL}),ordinary=await human.newPage();
+  const target={scopeId:"workhub-company",resourceId:a.resource};
+  const create=(submissionKey:string)=>api.post(endpoint,{data:{...target,submissionKey}});
+  const classify=()=>api.post(triage,{data:{...target,text:"障害 エラー 停止 接続できない"}});
+  const readAgent=(p:Page,id:string)=>p.evaluate(async({path,id})=>{
+    const r=await fetch(path+"?agentId="+encodeURIComponent(id),{credentials:"same-origin",cache:"no-store"});
+    return {status:r.status,body:await r.json(),cache:r.headers.get("cache-control")};
+  },{path:manage,id});
+  const setAgent=(p:Page,id:string,enabled:boolean,expectedVersion:number,csrf=true)=>p.evaluate(async({path,id,enabled,expectedVersion,csrf})=>{
+    const headers:Record<string,string>={"content-type":"application/json"};
+    if(csrf){const r=await fetch("/api/auth/csrf",{credentials:"same-origin"});if(!r.ok)throw Error("csrf unavailable");
+      headers["x-csrf-token"]=(await r.json() as {csrfToken:string}).csrfToken;}
+    const r=await fetch(path,{method:"PATCH",credentials:"same-origin",headers,
+      body:JSON.stringify({key:"agent",agentId:id,enabled,expectedVersion,targetEnvironment:"local",reason:"synthetic individual agent fixture"})});
+    return {status:r.status,body:await r.json()};
+  },{path:manage,id,enabled,expectedVersion,csrf});
+  try{
+    await login(ordinary,"aoi");await login(page,"kai");
+    const original=await readAgent(page,a.agent);expect(original.status).toBe(200);expect(original.cache).toBe("no-store");
+    expect(Object.keys(original.body.state).sort()).toEqual(["agentId","status","version"]);
+    const v=original.body.state.version as number;
+    expect(original.body.state.status).toBe("active");
+    expect((await readAgent(ordinary,a.agent)).status).toBe(403);
+    expect((await setAgent(ordinary,a.agent,false,v)).status).toBe(403);
+    expect((await setAgent(page,a.agent,false,v,false)).status).toBe(403);
+    expect((await api.get(manage+"?agentId="+a.agent)).status()).toBe(403);
+    expect((await readAgent(page,"agent-missing-"+randomUUID())).status).toBe(404);
+    const t=await create("before-individual-stop");expect(t.status()).toBe(200);
+    const task=await t.json() as {taskId:string;revision:number};
+    const p=await api.post(approval+"/propose",{data:{...target,expectedTargetVersion:1,
+      paramsJson:'{"name":"individual-after"}',reason:"synthetic agent approval fixture"}});
+    expect(p.status()).toBe(200);const proposal=await p.json() as {id:string;revision:number};
+    const bind=await api.post(endpoint+"/"+task.taskId+"/bind",{data:{expectedRevision:task.revision,approvalId:proposal.id}});
+    expect(bind.status()).toBe(200);const linked=await bind.json() as {revision:number};
+    const stopped=await setAgent(page,a.agent,false,v);expect(stopped.status).toBe(200);
+    expect(stopped.body.state).toEqual({agentId:a.agent,status:"disabled",version:v+1});
+    expect((await setAgent(page,a.agent,true,v)).status).toBe(409);
+    expect((await create("blocked-individual")).status()).toBe(401);
+    expect((await classify()).status()).toBe(401);
+    expect((await api.post(approval+"/propose",{data:{...target,expectedTargetVersion:1,
+      paramsJson:'{"name":"blocked"}',reason:"synthetic blocked"}})).status()).toBe(401);
+    expect((await other.post(endpoint,{data:{scopeId:"workhub-company",resourceId:b.resource,submissionKey:"other-agent"}})).status()).toBe(200);
+    expect(await ordinary.evaluate(async()=> (await fetch("/api/workhub/expenses",{credentials:"same-origin"})).status)).toBe(200);
+    await human.clearCookies();await login(ordinary,"ren");
+    const panel=ordinary.locator("#workhub-agent-approvals");
+    await panel.getByRole("button",{name:"承認一覧を開く"}).click();
+    const card=panel.getByRole("article",{name:"AI操作 "+a.resource}).filter({hasText:'"individual-after"'});
+    await card.getByRole("button",{name:"承認する"}).click();
+    await panel.getByRole("button",{name:"決裁を確定する"}).click();
+    await expect(card.getByText("承認済み",{exact:true})).toBeVisible();
+    expect((await api.post(endpoint+"/"+task.taskId+"/execute",{data:{expectedRevision:linked.revision}})).status()).toBe(401);
+    sql("UPDATE agent_identities SET status='revoked' WHERE environment='local' AND id="+quote(revoked.agent));
+    expect((await setAgent(page,revoked.agent,true,v+1)).status).toBe(409);
+    sql("CREATE TRIGGER ai_agent_fixture_fail_audit BEFORE INSERT ON durable_audit_events WHEN NEW.action='ai_control.resume' AND NEW.resource_type='agent_identity' BEGIN SELECT RAISE(ABORT,'fixture audit failure'); END;");
+    try{
+      expect((await setAgent(page,a.agent,true,v+1)).status).toBe(503);
+      expect((await readAgent(page,a.agent)).body.state).toEqual(stopped.body.state);
+    }finally{sql("DROP TRIGGER IF EXISTS ai_agent_fixture_fail_audit");}
+    const resumed=await setAgent(page,a.agent,true,v+1);expect(resumed.status).toBe(200);
+    expect(resumed.body.state).toEqual({agentId:a.agent,status:"active",version:v+2});
+    expect((await setAgent(page,a.agent,false,v)).status).toBe(409);
+    const execution=await api.post(endpoint+"/"+task.taskId+"/execute",{data:{expectedRevision:linked.revision}});
+    expect(execution.status()).toBe(200);expect((await execution.json()).status).toBe("completed");
+    expect((await api.post(endpoint+"/"+task.taskId+"/execute",{data:{expectedRevision:linked.revision}})).status()).toBe(409);
+    const records=JSON.parse(sql("SELECT action,actor_id,record_json FROM durable_audit_events WHERE resource_type='agent_identity' AND resource_id="+quote(a.agent)+" AND outcome='success';"+
+      "SELECT name,version FROM example_resources WHERE id="+quote(a.resource)+";")).flatMap((x:{results?:unknown[]})=>x.results??[]);
+    expect(records).toContainEqual({name:"individual-after",version:2});
+    const receipts=records.filter((r:{record_json?:string})=>r.record_json);
+    expect(receipts).toHaveLength(2);
+    for(const action of ["ai_control.stop","ai_control.resume"])expect(receipts.some((r:{action:string;actor_id:string;record_json:string})=>
+      r.action===action&&r.actor_id==="workhub-demo-kai"&&JSON.parse(r.record_json).reason==="synthetic individual agent fixture")).toBeTruthy();
+    expect(JSON.stringify(receipts)).not.toContain(a.token);
+    const stoppedAgain=await setAgent(page,a.agent,false,v+2);expect(stoppedAgain.status).toBe(200);
+    sql("UPDATE agent_connections SET consent_active=0 WHERE environment='local' AND id="+quote(a.connection));
+    expect((await setAgent(page,a.agent,true,v+3)).status).toBe(200);
+    expect((await classify()).status()).toBe(401);
+  }finally{
+    sql("DROP TRIGGER IF EXISTS ai_agent_fixture_fail_audit");
+    await api.dispose();await other.dispose();await human.close();
+    sql("UPDATE agent_connections SET consent_active=0 WHERE environment='local' AND id IN ("+quote(a.connection)+","+quote(b.connection)+","+quote(revoked.connection)+")");
   }
 });
