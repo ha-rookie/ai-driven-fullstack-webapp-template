@@ -1,3 +1,4 @@
+import type {AiEffectGate} from "../authorization/ai-operation-control";
 import {createAsyncJobEnvelope,executeAsyncJob,sha256AsyncJobPayload,
   type AsyncJobEnvelope,type AsyncJobRecord,type AsyncJobStateStore} from "../../shared/async-job/async-job";
 import {authorizeActorAction,type ActorActionDefinition,type ActorGuardDependencies} from "../authorization/actor-guard";
@@ -90,6 +91,7 @@ export interface AgentTaskOptions{
   readonly now:()=>number;readonly generateId:()=>string;readonly ttlMs:number;
   /** Trusted server adapter. Must perform reads only; no business mutation or external dispatch. */
   readonly read:(target:Target)=>Promise<void>;
+  readonly aiEffectGate?:AiEffectGate;
 }
 export class AgentTaskService{
   constructor(private readonly options:AgentTaskOptions){
@@ -139,6 +141,7 @@ export class AgentTaskService{
       clock:{now:()=>new Date(now)},payload:{taskId,runId,...target,toolId:d.toolId,action:d.action}});
     const proposed:AgentTaskRecord={taskId,runId,actor,environment:this.options.environment,target,mode,
       revision:1,gate:mode==="write"?"waiting_approval":"ready",expiresAt:now+this.options.ttlMs,updatedAt:new Date(now).toISOString(),envelope};
+    await this.options.aiEffectGate?.(target,"start",actor,deps,ctx);
     const actual=await this.options.store.insertOrGet(proposed);
     if(actual.environment!==proposed.environment||!sameAgent(actual.actor,actor)||actual.target.scopeId!==scopeId||
       actual.target.resourceId!==resourceId||actual.mode!==mode||actual.envelope.payload.toolId!==d.toolId||
@@ -176,6 +179,7 @@ export class AgentTaskService{
     if(now>=r.expiresAt||now>=p.expiresAt)return fail("expired");
     if(r.gate!=="waiting_approval"||r.approvalId||r.revision!==revision||
       (p.state!=="pending"&&p.state!=="approved")||!this.options.store.bindApproval)return fail("conflict");
+    await this.options.aiEffectGate?.(r.target,"start",r.actor,deps,ctx);
     const next=await this.options.store.bindApproval(r.environment,r.taskId,revision,id,now);
     if(!next)return fail("conflict");
     this.audit(next,deps,ctx,"agent_task.bind_approval",undefined,p);return this.view(next);
@@ -188,6 +192,7 @@ export class AgentTaskService{
     const p=await this.proposal(r,r.approvalId);
     if(now>=r.expiresAt||now>=p.expiresAt)return fail("expired");
     if(p.state!=="approved"||p.decidedBy!==p.approverId||p.approverId===p.requesterId)return fail("approval_required");
+    await this.options.aiEffectGate?.(r.target,"execute",r.actor,deps,ctx);
     const released=await this.options.store.releaseApproved(r.environment,r.taskId,revision,p.id,p.revision,now);
     if(!released)return fail("conflict");
     return this.run(released,deps,ctx,async()=>{
@@ -199,6 +204,7 @@ export class AgentTaskService{
     const r=await this.load(taskId,deps,ctx),now=this.time();
     if(r.mode!=="read"||r.gate==="waiting_approval")return fail("approval_required");
     if(now>=r.expiresAt)return fail("expired");
+    await this.options.aiEffectGate?.(r.target,"execute",r.actor,deps,ctx);
     const released=await this.advance(r,revision,"released",now);
     return this.run(released,deps,ctx,()=>this.options.read(released.target));
   }
@@ -213,6 +219,7 @@ export class AgentTaskService{
         handler:async()=>{
           if(!sameAgent(await this.authorize(released.target,deps,ctx),released.actor))return fail("forbidden");
           if(this.time()>=released.expiresAt)return fail("expired");
+          await this.options.aiEffectGate?.(released.target,"execute",released.actor,deps,ctx);
           await handler();
         }});
       if(result.kind!=="completed"&&result.kind!=="failed"&&result.kind!=="dead_letter")return fail("execution_unknown");
