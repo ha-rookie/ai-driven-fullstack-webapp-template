@@ -4,7 +4,7 @@ import type {AuditEvent,RequestContext} from "../audit/types";
 import {AgentApprovalService,type AgentApprovalOptions} from "../authorization/agent-approval";
 import {D1AgentApprovalStore} from "../authorization/d1-agent-approval-store";
 import {createApprovedRenameAdapter,approvedRenameAction,validApprovedRenameParams} from "../authorization/agent-approved-rename";
-import type {ActorGuardDependencies} from "../authorization/actor-guard";
+import {authorizeActorAction,type ActorGuardDependencies} from "../authorization/actor-guard";
 import {D1WorkflowStore} from "../workflow/d1-store";
 import {D1AgentTaskStore} from "./d1-store";
 import {AgentTaskService,AgentTaskError} from "./lifecycle";
@@ -26,7 +26,8 @@ export function createLocalApprovedTask(options:LocalApprovedTaskOptions){
   const approvalStore=new D1AgentApprovalStore(db),adapter=createApprovedRenameAdapter(db,now);
   const approval=new AgentApprovalService({...options,definition:{...definition,validateParams:validApprovedRenameParams},
     store:approvalStore,workflowStore:new D1WorkflowStore(db),loadTargetVersion:adapter.loadTargetVersion,execute:adapter.execute});
-  const task=new AgentTaskService({environment,definition:definition.action,store:new D1AgentTaskStore(db),
+  const store=new D1AgentTaskStore(db);
+  const task=new AgentTaskService({environment,definition:definition.action,store,
     jobs:new D1AsyncJobStateStore({db,environment}),approval:{store:approvalStore,service:approval},now,generateId,ttlMs,
     read:async()=>{throw new AgentTaskError("forbidden");}});
   const sink=new D1DurableAuditStore({db,environment,clock:{now:()=>new Date(now())}});
@@ -46,6 +47,21 @@ export function createLocalApprovedTask(options:LocalApprovedTaskOptions){
     return outcome.value;
   };
   return {
+    query:(input:{scopeId:string;resourceId:string;limit:number;after?:string},deps:ActorGuardDependencies,ctx:RequestContext)=>
+      execute(deps,async d=>{
+        if(!Number.isSafeInteger(input.limit)||input.limit<1||input.limit>25)throw new AgentTaskError("invalid_input");
+        const auth=await authorizeActorAction({scopeId:input.scopeId,resourceId:input.resourceId},definition.action,d,ctx);
+        if(!auth.allowed||auth.actor.actorType!=="agent")throw new AgentTaskError("forbidden");
+        const ids=await store.queryIds(environment,auth.actor,input.scopeId,input.resourceId,
+          definition.action.toolId,definition.action.action,input.limit+1,input.after);
+        const items=[];
+        for(const id of ids.slice(0,input.limit)){
+          const item=await task.get(id,d,ctx);
+          if(item.scopeId!==input.scopeId||item.resourceId!==input.resourceId)throw new AgentTaskError("conflict");
+          items.push(item);
+        }
+        return {items,nextCursor:ids.length>input.limit?ids[input.limit-1]:null};
+      }),
     create:(raw:unknown,deps:ActorGuardDependencies,ctx:RequestContext)=>execute(deps,d=>task.create(raw,d,ctx)),
     get:(id:string,deps:ActorGuardDependencies,ctx:RequestContext)=>execute(deps,d=>task.get(id,d,ctx)),
     bindApproval:(id:string,rev:number,proposalId:string,deps:ActorGuardDependencies,ctx:RequestContext)=>
