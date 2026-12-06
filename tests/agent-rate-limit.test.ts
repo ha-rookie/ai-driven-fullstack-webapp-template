@@ -129,7 +129,7 @@ test("#393 provider-neutral store receives opaque independent dimensions, reject
   assert.equal(response.status,429);assert.equal(response.headers.get("retry-after"),"4");
   const event=quotaRejectionAudit(subject,decision,{requestId:"request-a",method:"POST",path:"/api/local/decision-triage"});
   const record=toStructuredAuditRecord(event,"2026-12-06T00:00:00.000Z");
-  assert.equal(record.reason,"ai_user_quota");assert.equal(record.aiTrace?.errorCategory,"rate_limited");
+  assert.equal(record.reason,"rate_limited");assert.equal(record.action,"rate_limit_guard.user.quota");assert.equal(record.aiTrace?.errorCategory,"rate_limited");
   assert.equal(record.aiTrace?.delegatedUserId,"user-a");assert.equal(record.requestId,"request-a");
   assert.ok(!JSON.stringify(record).includes(capture!.lease.id));assert.ok(!JSON.stringify(record).includes(capture!.lease.ownerKey));
   // No local fixture is used by the provider-neutral adapter.
