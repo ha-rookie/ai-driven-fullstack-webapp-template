@@ -92,7 +92,7 @@ test("#283 safe error mapping and no retry on provider or factory failure",async
 test("#283 malformed definition, input and config fail closed",async()=>{
   for(const d of [{...def,choices:["incident","incident"] as Choice[]},{...def,version:0},
     {...def,policy:{...def.policy,threshold:NaN}},{...def,policy:{...def.policy,minimumLead:2}},
-    {...def,policy:{...def.policy,autoChoices:["foreign"] as Choice[]}}])
+    {...def,policy:{...def.policy,autoChoices:["foreign"] as unknown as Choice[]}}])
     assert.throws(()=>service(d),/invalid_request/);
   assert.throws(()=>createDecisionService(def,{}, {timeoutMs:0}),/invalid_request/);
   await assert.rejects(service().decide("","req-1",guards),/invalid_request/);
