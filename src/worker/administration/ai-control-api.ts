@@ -1,4 +1,4 @@
-import {D1OperationModeStore,AI_OPERATION_KEYS,type AiOperationKey} from "../../infrastructure/d1-operation-mode-store";
+import {D1OperationModeStore,AI_OPERATION_KEYS,isAiControlAgentId,type AiOperationKey} from "../../infrastructure/d1-operation-mode-store";
 import {isSafeOperationMetadata} from "../../domain/operation-mode";
 import {findScopeMembership,resolveHumanActor} from "../authorization";
 import {prepareDurableAuditRecord} from "../audit/durable-audit-store";
@@ -22,7 +22,10 @@ export async function handleLocalAiControlApi(request:Request,
     (env.RUNTIME_ENVIRONMENT!==undefined&&env.RUNTIME_ENVIRONMENT!=="local")||
     !isWorkhubDemoEnabled("local",env.WORKHUB_DEMO_MODE))return error(404,"not_found");
   if(request.method!=="GET"&&request.method!=="PATCH")return error(405,"method_not_allowed");
-  if(url.search)return error(400,"invalid_request");
+  const query=[...url.searchParams.entries()];
+  if(query.length>1||(query.length===1&&(request.method!=="GET"||query[0][0]!=="agentId"||!isAiControlAgentId(query[0][1]))))
+    return error(400,"invalid_request");
+  const requestedAgent=query[0]?.[1];
   if(request.headers.has("authorization"))return error(403,"forbidden");
   try{
     const db=env.DB,environment="local",store=new D1OperationModeStore(db,environment);
@@ -33,7 +36,11 @@ export async function handleLocalAiControlApi(request:Request,
     const mode=await new OperationModeGuard(store,{environment,retryAfterSeconds:30}).check(request);
     if(!mode.allowed)return operationModeRejectionResponse(mode,ctx.requestId);
     const view=async()=>Response.json({state:await store.readAiControl()},{headers:{"cache-control":"no-store"}});
-    if(request.method==="GET")return view();
+    const agentView=async(agentId:string)=>{
+      const state=await store.readAiAgentControl(agentId);
+      return state?Response.json({state},{headers:{"cache-control":"no-store"}}):error(404,"not_found");
+    };
+    if(request.method==="GET")return requestedAgent?agentView(requestedAgent):view();
     const csrf=await requireCsrfProtection(request);
     if(!csrf.allowed)return csrfGuardFailureResponse(csrf,ctx.requestId);
     const body=await readJsonBody(request,{maxBytes:4096});
@@ -41,27 +48,37 @@ export async function handleLocalAiControlApi(request:Request,
     const v=body.value;
     if(!v||typeof v!=="object"||Object.getPrototypeOf(v)!==Object.prototype)return error(400,"invalid_request");
     const cmd=v as Record<string,unknown>;
-    if(Object.keys(cmd).sort().join(",")!=="enabled,expectedVersion,key,reason,targetEnvironment"||
-      cmd.targetEnvironment!=="local"||!AI_OPERATION_KEYS.includes(cmd.key as AiOperationKey)||
+    const individual=cmd.key==="agent";
+    if(Object.keys(cmd).sort().join(",")!==(individual?"agentId,enabled,expectedVersion,key,reason,targetEnvironment":"enabled,expectedVersion,key,reason,targetEnvironment")||
+      cmd.targetEnvironment!=="local"||(individual?!isAiControlAgentId(cmd.agentId):!AI_OPERATION_KEYS.includes(cmd.key as AiOperationKey))||
       typeof cmd.enabled!=="boolean"||typeof cmd.expectedVersion!=="number"||!Number.isSafeInteger(cmd.expectedVersion)||
       cmd.expectedVersion<1||!isSafeOperationMetadata(cmd.reason,200))return error(400,"invalid_request");
-    const key=cmd.key as AiOperationKey, before=await store.readAiControl();
-    if(before.version!==cmd.expectedVersion||before[key]===cmd.enabled)return error(409,"ai_control_conflict");
+    const key=cmd.key as AiOperationKey,agentId=individual?cmd.agentId as string:undefined;
+    const before=await store.readAiControl();
+    if(before.version!==cmd.expectedVersion)return error(409,"ai_control_conflict");
+    if(agentId){
+      const current=await store.readAiAgentControl(agentId);
+      if(!current)return error(404,"not_found");
+      if(current.version!==cmd.expectedVersion||current.status!==(cmd.enabled?"disabled":"active"))
+        return error(409,"ai_control_conflict");
+    }else if(before[key]===cmd.enabled)return error(409,"ai_control_conflict");
+    const resourceType=agentId?"agent_identity":"ai_operation_control",resourceId=agentId??key;
     const receipt=await prepareDurableAuditRecord({...ctx,category:"mutation",action:cmd.enabled?"ai_control.resume":"ai_control.stop",
       outcome:"success",actorId:actor.userId,actorIdentity:{actorType:"human",actorId:actor.userId},
-      scopeId,resourceType:"ai_operation_control",resourceId:key,reason:cmd.reason},environment);
+      scopeId,resourceType,resourceId,reason:cmd.reason},environment);
     const audit=db.prepare(`INSERT INTO durable_audit_events(id,environment,occurred_at,request_id,category,action,outcome,
       actor_id,scope_id,resource_type,resource_id,record_json,record_sha256,created_at)
       VALUES(?,CASE WHEN changes()=1 THEN ? ELSE NULL END,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(
       receipt.id,environment,receipt.occurredAt,receipt.record.requestId,receipt.record.category,receipt.record.action,
-      receipt.record.outcome,actor.userId,scopeId,"ai_operation_control",key,receipt.recordJson,receipt.recordSha256,receipt.occurredAt);
+      receipt.record.outcome,actor.userId,scopeId,resourceType,resourceId,receipt.recordJson,receipt.recordSha256,receipt.occurredAt);
     try{
-      await store.updateAiControl({key,enabled:cmd.enabled,expectedVersion:cmd.expectedVersion,actorId:actor.userId,
-        scopeId,reason:cmd.reason},audit);
+      const input={enabled:cmd.enabled,expectedVersion:cmd.expectedVersion,actorId:actor.userId,scopeId,reason:cmd.reason};
+      if(agentId)await store.updateAiAgentControl({...input,agentId},audit);
+      else await store.updateAiControl({...input,key},audit);
     }catch{
       if((await store.readAiControl()).version!==cmd.expectedVersion)return error(409,"ai_control_conflict");
       return error(503,"ai_control_unconfirmed");
     }
-    return await view();
+    return agentId?await agentView(agentId):await view();
   }catch{return error(503,"ai_control_unavailable");}
 }
