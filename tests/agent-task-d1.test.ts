@@ -1,3 +1,6 @@
+import {D1UsageLedger} from "../src/infrastructure/d1-usage-ledger";
+import {createUsageMeter,UsageMeterError,type UsageOccurrence} from "../src/server/usage/usage-meter";
+import {reconcileApprovedRenameUsage} from "../src/worker/authorization/local-usage-meter";
 import {createLocalAgentQuotaSession,AgentQuotaAdmissionError} from "../src/worker/authorization/local-agent-quota";
 import {D1AgentQuotaStore} from "../src/infrastructure/d1-agent-quota-store";
 import type {QuotaAcquireInput} from "../src/worker/authorization/agent-rate-limit";
@@ -373,5 +376,52 @@ test("#393 REST and future MCP adapters share one trusted policy and durable buc
       e.rejection?.dimension==="agent"&&e.rejection.reason==="quota");
     assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM agent_quota_reservations WHERE released=1").get()?.n,8);
     assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM durable_audit_events WHERE action='rate_limit_guard.agent.quota'").get()?.n,1);
+  }finally{f.sqlite.close();}
+});
+
+test("#394 durable usage ledger atomic replay, immutable events and tenant filters",async()=>{
+  const f=fixture();try{
+    f.sqlite.exec(readFileSync("migrations/0048_usage_ledger.sql","utf8"));
+    const a=createUsageMeter(new D1UsageLedger(f.db,"test"),"test"),b=createUsageMeter(new D1UsageLedger(f.db,"test"),"test");
+    const at="1970-01-01T00:00:01.000Z";
+    const event:UsageOccurrence={tenantId:"scope-a",subject:{actorType:"agent",actorId:"agent-a",agentInstanceId:"instance-a",
+      clientId:"client-a",delegatedUserId:"user-a"},action:"example_resource.rename",occurrenceId:"occ-a",
+      unit:"tool_invocation",quantity:1,outcome:"success",occurredAt:at,execution:{kind:"approval",id:"approval-a"}};
+    const results=await Promise.all([a.record(event),b.record(event)]);
+    assert.equal(results.filter(x=>x.kind==="recorded").length,1);
+    assert.equal(results.filter(x=>x.kind==="duplicate").length,1);
+    assert.deepEqual(results[0].event,results[1].event);
+    await assert.rejects(b.record({...event,quantity:2}),(e:unknown)=>e instanceof UsageMeterError&&e.code==="conflict");
+    await a.record({...event,tenantId:"scope-b",tokens:{input:0}});
+    await a.record({...event,occurrenceId:"service-a",subject:{actorType:"service",actorId:"svc-a"},apiClientId:"svc-client",quantity:3});
+    const q={tenantId:"scope-a",from:"1970-01-01T00:00:00.000Z",to:"1970-01-02T00:00:00.000Z"};
+    assert.equal((await b.aggregate(q))[0].quantity,4);
+    assert.equal((await b.aggregate({...q,apiClientId:"client-a"}))[0].quantity,1);
+    assert.equal((await b.aggregate(q))[0].tokens.input.reported,0);
+    assert.equal((await b.aggregate({...q,tenantId:"scope-b"}))[0].tokens.input.reported,1);
+    assert.equal((await b.findExecution({tenantId:"scope-a",kind:"approval",id:"approval-a"})).length,2);
+    assert.throws(()=>f.sqlite.exec("UPDATE usage_ledger SET occurred_at='t'"));
+    assert.throws(()=>f.sqlite.exec("DELETE FROM usage_ledger"));
+    assert.throws(()=>new D1UsageLedger(f.db,"production" as "test"));
+  }finally{f.sqlite.close();}
+});
+test("#394 reconcile only proven approved rename, repair partial meter failure without business replay",async()=>{
+  const f=fixture();try{
+    f.sqlite.exec(readFileSync("migrations/0048_usage_ledger.sql","utf8"));
+    const p=await f.approve();
+    await assert.rejects(reconcileApprovedRenameUsage(f.db,"test","scope-a",p.id));
+    const done=await f.make().execute(p.id,p.revision,f.deps,ctx);assert.equal(done.state,"executed");
+    await assert.rejects(reconcileApprovedRenameUsage(f.db,"test","scope-b",p.id));
+    f.sqlite.exec("CREATE TRIGGER fail_meter BEFORE INSERT ON usage_ledger WHEN json_extract(NEW.record_json,'$.unit')='tool_invocation' BEGIN SELECT RAISE(ABORT,'fixture'); END;");
+    await assert.rejects(reconcileApprovedRenameUsage(f.db,"test","scope-a",p.id));
+    assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM usage_ledger").get()?.n,1);
+    f.sqlite.exec("DROP TRIGGER fail_meter");
+    assert.deepEqual(await reconcileApprovedRenameUsage(f.db,"test","scope-a",p.id),{business:"duplicate",tool:"recorded"});
+    assert.deepEqual(await reconcileApprovedRenameUsage(f.db,"test","scope-a",p.id),{business:"duplicate",tool:"duplicate"});
+    const rows=await createUsageMeter(new D1UsageLedger(f.db,"test"),"test").findExecution({tenantId:"scope-a",kind:"approval",id:p.id});
+    assert.equal(rows.length,2);assert.ok(rows.every(e=>e.outcome==="success"&&e.tokens===undefined));
+    assert.equal(f.calls(),1);
+    assert.equal(f.sqlite.prepare("SELECT version FROM example_resources").get()?.version,2);
+    assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM example_resource_changes").get()?.n,1);
   }finally{f.sqlite.close();}
 });
