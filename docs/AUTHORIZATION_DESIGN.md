@@ -263,3 +263,31 @@ transport proves local request/response shape and fail-closed integration,
 not live ChatGPT/Claude/other Host interoperability. Actual Host login and
 end-to-end OAuth flow remain unverified; #278 B4 is not closed on documentation
 or fixture evidence alone. No remote resources or credentials are used.
+
+
+### Opt-in read-only OAuth HTTP composition (#278 Phase 4)
+
+The OAuthReadHttp handler matches only its configured HTTPS resource and RFC9728
+metadata URLs. Metadata GET and resource POST are distinct. Query credentials,
+unexpected routes/methods, malformed or oversized JSON and unauthorized actions
+cannot reach the registered read-only callback. Existing actor authorization
+uses current registry state, membership, resource ACL and egress policy; the
+callback receives only validated resource identifiers and audited actor/role,
+never the bearer token or raw Request. Public failures use generic 400/401/403/
+405/413/503 responses and no-store; unknown routes return null for application
+composition. No live route registration, new AS, SDK dependency or write/approval
+capability is introduced. Existing product service constraints and output
+projection remain mandatory. The decision is not a transaction lock.
+
+Local tests drive a test-only in-process Fetch authorization server through
+RFC9728 discovery, RFC8414 AS metadata, authorization-code redirect/state/issuer,
+PKCE S256, resource-bound single-use token exchange, bearer authentication,
+current D1 registry and a guarded read callback. Wrong verifier/resource/client,
+token revocation, consent withdrawal, grant shrink, malformed request and AS
+outage are tested. These are local protocol/integration fixtures, not official
+SDK execution, browser/Host login, deployed MCP transport or production AS.
+The SDK v2 OAuth contract is documented at
+https://ts.sdk.modelcontextprotocol.io/v2/clients/oauth . The local execution
+environment could not resolve npm registry DNS, so installing and locking the
+actual SDK is deferred. Preserve #273 transport and #279 approval sequencing;
+actual SDK/Host compatibility evidence is still required for B4.

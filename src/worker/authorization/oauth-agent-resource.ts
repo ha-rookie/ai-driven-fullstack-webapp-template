@@ -63,6 +63,8 @@ export class OAuthAgentResource implements AgentRequestRegistry {
       return [scope,grants.map(g=>({scopeId:g.scopeId,toolId:g.toolId,action:g.action,mode:g.mode}))] as const;
     }));
   }
+  get resourceUrl(): string { return new URL(this.resource).href; }
+
   /** RFC 9728 protected resource metadata; publish only via explicitly configured route. */
   metadata(): Response {
     return Response.json({resource:this.resource,authorization_servers:[this.issuer],

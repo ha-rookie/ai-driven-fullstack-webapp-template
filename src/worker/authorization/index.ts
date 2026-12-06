@@ -6,3 +6,4 @@ export * from "./actor-guard";
 export * from "./actor-registry";
 export * from "./actor-search";
 export * from "./oauth-agent-resource";
+export * from "./oauth-read-http";
