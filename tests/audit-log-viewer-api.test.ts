@@ -129,3 +129,47 @@ test("#420 Audit correlation rejects unsafe IDs and denies unauthorized access b
   assert.equal(forbidden?.status, 403);
   assert.equal(employee.calls.some(call => call.sql.includes("FROM durable_audit_events")), false);
 });
+
+test("#280 AI audit search binds exact client and delegated user and bounded time; export is denied",async()=>{
+  const admin=auditDbForRole("system_admin");
+  const headers={cookie:"app_session=synthetic-session-only"};
+  const base="https://example.test/api/admin/audit?scopeId=workhub-company";
+  const interval="&startAt=2026-12-01T00%3A00%3A00.000Z&endAt=2026-12-06T00%3A00%3A00.000Z";
+  const call=(url:string)=>handleAuditLogViewerApi(new Request(url,{headers}),{DB:admin.db,RUNTIME_ENVIRONMENT:"test"},"req-ai-audit");
+  const response=await call(base+interval+"&clientId=client-a&delegatedUserId=user-a");
+  assert.equal(response?.status,200);
+  const q=admin.calls.find(x=>x.sql.includes("FROM durable_audit_events"));
+  assert.ok(q);assert.match(q.sql,/json_extract/);assert.ok(q.values.includes("client-a"));assert.ok(q.values.includes("user-a"));
+  assert.equal(q.sql.includes("client-a"),false);
+  for(const suffix of ["&clientId=client-a",interval+"&clientId=client-a&clientId=client-b",
+    interval+"&delegatedUserId=sk_live_secret","&clientId=client-a&startAt=2026-01-01T00%3A00%3A00.000Z&endAt=2026-12-06T00%3A00%3A00.000Z"]){
+    assert.equal((await call(base+suffix))?.status,400,suffix);
+  }
+  const count=admin.calls.filter(x=>x.sql.includes("FROM durable_audit_events")).length;
+  assert.equal((await call(base+"&export=csv"))?.status,403);
+  assert.equal((await call(base.replace("/audit?","/audit/export?")))?.status,403);
+  assert.equal(admin.calls.filter(x=>x.sql.includes("FROM durable_audit_events")).length,count);
+});
+
+test("#280 local audit composition resolves only missing loopback environment, preserving authorization", async () => {
+  const employee = auditDbForRole("employee");
+  const admin = auditDbForRole("system_admin");
+  const options = { allowImplicitLocalEnvironment: true };
+  const headers = { cookie: "app_session=synthetic-session-only" };
+  const suffix = "/api/admin/audit?scopeId=workhub-company&clientId=client-a&startAt=2026-12-01T00%3A00%3A00.000Z&endAt=2026-12-06T00%3A00%3A00.000Z";
+  const local = new Request("http://localhost"+suffix,{headers});
+  const denied = await handleAuditLogViewerApi(local,{DB:employee.db},"local-employee",options);
+  assert.equal(denied?.status,403);
+  assert.equal(employee.calls.some(c=>c.sql.includes("FROM durable_audit_events")),false);
+  const allowed = await handleAuditLogViewerApi(local,{DB:admin.db},"local-admin",options);
+  assert.equal(allowed?.status,200);
+  assert.ok(admin.calls.some(c=>c.sql.includes("FROM durable_audit_events")&&c.values.includes("local")));
+  for(const [request,env] of [
+    [new Request("https://example.test"+suffix,{headers}),{DB:admin.db}],
+    [local,{DB:admin.db,RUNTIME_ENVIRONMENT:"invalid"}],
+  ] as const){
+    assert.equal((await handleAuditLogViewerApi(request,env,"invalid-env",options))?.status,503);
+  }
+  assert.equal((await handleAuditLogViewerApi(local,{DB:admin.db},"no-opt-in"))?.status,503);
+  assert.equal((await handleAuditLogViewerApi(local,{DB:admin.db,RUNTIME_ENVIRONMENT:"production"},"production",options))?.status,403);
+});
