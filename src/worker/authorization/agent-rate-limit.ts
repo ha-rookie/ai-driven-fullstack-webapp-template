@@ -209,13 +209,15 @@ export function quotaRejectionResponse(decision:QuotaRejection,requestId:string)
 }
 export function quotaRejectionAudit(subject:QuotaSubject,decision:QuotaRejection,ctx:RequestContext):AuditEvent{
   dimensions(subject);
+  if(!QUOTA_DIMENSIONS.includes(decision.dimension)||!["burst","quota","concurrency"].includes(decision.reason))
+    throw new RateLimitConfigurationError("invalid quota rejection");
   const a=subject.actor;
   const trace=a.actorType==="agent"?{
     stage:"authorization" as const,agentId:(a as AgentIdentity).actorId,agentInstanceId:a.agentInstanceId,
     clientId:a.clientId,delegatedUserId:a.delegatedUserId,toolId:subject.toolId,
     operation:"quota.admission",risk:subject.risk,errorCategory:"rate_limited" as const
   }:undefined;
-  return {...ctx,category:"system",action:"rate_limit_guard",outcome:"failure",actorId:a.actorId,actorIdentity:{...a},
+  return {...ctx,category:"system",action:"rate_limit_guard."+decision.dimension+"."+decision.reason,outcome:"failure",actorId:a.actorId,actorIdentity:{...a},
     scopeId:subject.tenantId,resourceType:"ai_tool",resourceId:subject.toolId,
-    reason:"ai_"+decision.dimension+"_"+decision.reason,...(trace?{aiTrace:trace}:{})};
+    reason:"rate_limited",...(trace?{aiTrace:trace}:{})};
 }
