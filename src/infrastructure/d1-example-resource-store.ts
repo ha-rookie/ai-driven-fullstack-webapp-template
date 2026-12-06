@@ -1,3 +1,4 @@
+import {aiRenameFence} from "./d1-operation-mode-store";
 import {
   canTransitionExampleResource,
   isTerminalExampleResourceStatus,
@@ -159,7 +160,7 @@ export const renameExampleResource = async (
     actorId: string;
     /** Internal opt-in Agent approval guard; never construct from HTTP body. */
     approval?: { environment:string;proposalId:string;scopeId:string;idempotencyKey:string;
-      fingerprint:string;action:string;now:number };
+      fingerprint:string;action:string;now:number;enforceAiStop?:boolean };
   },
 ): Promise<IntegrityMutationResult> => {
   const actorId = normalizeActorId(input.actorId);
@@ -173,7 +174,7 @@ export const renameExampleResource = async (
       WHERE p.environment=? AND p.id=? AND p.state='executing' AND p.decided_by=p.approver_id
         AND p.scope_id=? AND p.resource_id=example_resources.id AND p.requester_id=?
         AND p.action=? AND p.tool_id='example_resource.rename' AND p.target_version=example_resources.version
-        AND p.expires_at>? AND json_extract(p.params_json,'$.name')=?)
+        AND p.expires_at>? AND json_extract(p.params_json,'$.name')=?${a.enforceAiStop?" AND "+aiRenameFence("p.environment","p.agent_id"):""})
     AND EXISTS(SELECT 1 FROM idempotency_records k
       WHERE k.idempotency_key=? AND k.actor_id=? AND k.scope_id=? AND k.action=?
         AND k.fingerprint=? AND k.state='in_progress')`:"";
