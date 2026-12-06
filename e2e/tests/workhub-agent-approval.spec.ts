@@ -26,6 +26,8 @@ const login=async(page:Page,id:"aoi"|"ren")=>{
   await page.getByLabel("パスワード",{exact:true}).fill("Workhub-Demo-2026!");
   await page.getByRole("button",{name:"ログイン",exact:true}).click();
   await expect(page.locator(".workhub-portal-layout")).toBeVisible();
+  // Same-origin browser fetch sends the local Secure session cookie; Node APIRequestContext on HTTP may not.
+  expect(await page.evaluate(async()=> (await fetch("/api/auth/me",{credentials:"same-origin"})).status)).toBe(200);
 };
 test("#279 real Workerd D1 bearer proposal, human UI decision, CAS execution and audit",async({page,playwright,baseURL})=>{
   test.setTimeout(150000);
@@ -42,11 +44,13 @@ test("#279 real Workerd D1 bearer proposal, human UI decision, CAS execution and
     expect((await api.post(endpoint+"/"+p.id+"/decide",{data:{expectedRevision:p.revision,decision:"approve"}})).status()).toBe(403);
     const rejected=await proposal("not applied");
     await login(page,"aoi");
-    expect((await page.request.get(endpoint)).status()).toBe(403);
+    expect(await page.evaluate(async path=>(await fetch(path,{credentials:"same-origin"})).status,endpoint)).toBe(403);
     await page.context().clearCookies();await login(page,"ren");
     const panel=page.locator("#workhub-agent-approvals");
     await panel.getByRole("button",{name:"承認一覧を開く"}).click();
-    expect((await page.request.post(endpoint+"/"+p.id+"/decide",{data:{expectedRevision:p.revision,decision:"approve"}})).status()).toBe(403);
+    expect(await page.evaluate(async ({path,revision})=>(await fetch(path,{method:"POST",credentials:"same-origin",
+      headers:{"content-type":"application/json"},body:JSON.stringify({expectedRevision:revision,decision:"approve"})})).status,
+      {path:endpoint+"/"+p.id+"/decide",revision:p.revision})).toBe(403);
     const card=panel.getByRole("article",{name:"AI操作 "+f.resource}).filter({hasText:"not applied"});
     await card.getByRole("button",{name:"否決する"}).click();
     await panel.getByRole("button",{name:"決裁を確定する"}).click();
