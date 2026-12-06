@@ -2,6 +2,7 @@ import { authorizeActorAction, type ActorActionDefinition, type ActorGuardDepend
   type ActorResourceInput } from "./actor-guard";
 import { writeAuditSafely } from "../audit/audit-logger";
 import type { AuditActorIdentity, RequestContext } from "../audit/types";
+import { isAiAuditErrorCategory, type AiAuditErrorCategory, type AiAuditTrace } from "../audit/ai-trace";
 import { StaticWorkflowDefinitionRegistry, WorkflowService } from "../workflow/service";
 import type { WorkflowStore, WorkflowMutationGate } from "../workflow/types";
 import type { AgentApprovalStore, AgentApprovalRecord, AgentApprovalChange,
@@ -107,9 +108,19 @@ export class AgentApprovalService {
   }
   private audit(deps:ActorGuardDependencies,ctx:RequestContext,p:AgentProposalSnapshot,
     actor:AuditActorIdentity,action:string,outcome:"success"|"failure",reason?:string):void{
+    const stage=action==="agent_approval.propose"?"proposal":action==="agent_approval.execute"?"execution":"decision";
+    const approvalOutcome:AiAuditTrace["approvalOutcome"]=outcome==="success"?
+      stage==="proposal"?"pending":stage==="execution"||action==="agent_approval.approve"?"approved":
+      action==="agent_approval.reject"?"rejected":"revision_required":undefined;
+    const errorCategory:AiAuditErrorCategory|undefined=outcome==="failure"?
+      isAiAuditErrorCategory(reason)?reason:"dependency_failure":undefined;
     writeAuditSafely(deps.audit,{...ctx,category:"mutation",action,outcome,
       actorId:actor.actorId,actorIdentity:actor,scopeId:p.scopeId,
-      resourceType:"agent_action_proposal",resourceId:p.id,...(reason?{reason}:{})});
+      resourceType:"agent_action_proposal",resourceId:p.id,...(errorCategory?{reason:errorCategory}:{}),
+      aiTrace:{stage,agentId:p.agent.actorId,agentInstanceId:p.agent.agentInstanceId,
+        clientId:p.agent.clientId,delegatedUserId:p.requesterId,toolId:p.toolId,operation:p.action,
+        risk:this.options.definition.risk,approvalId:p.id,approverId:p.approverId,
+        ...(approvalOutcome?{approvalOutcome}:{}),...(errorCategory?{errorCategory}:{})}});
   }
   private async authorize(target:ActorResourceInput,definition:ActorActionDefinition,
     deps:ActorGuardDependencies,ctx:RequestContext):Promise<AuditActorIdentity>{
@@ -168,6 +179,7 @@ export class AgentApprovalService {
     const actor=await this.authorize(inputOf(p),this.options.definition.humanDecision,deps,ctx);
     if(actor.actorType!=="human"||actor.actorId!==p.approverId||actor.actorId===p.requesterId)
       return fail("forbidden");
+    try{
     await this.options.mutationGate.assertMutationAllowed();
     if(!isVersion(expectedRevision)||p.revision!==expectedRevision||p.state!=="pending"||
       (decision!=="approve"&&decision!=="reject"&&decision!=="revise"))return fail("conflict");
@@ -189,12 +201,21 @@ export class AgentApprovalService {
     const next=await this.advance(p,{kind:decision,actorId:actor.actorId,now:this.now()});
     this.audit(deps,ctx,p,actor,"agent_approval."+decision,"success");
     return next;
+    }catch(error){
+      const operation=decision==="approve"||decision==="reject"||decision==="revise"?
+        "agent_approval."+decision:"agent_approval.decide";
+      this.audit(deps,ctx,p,actor,operation,"failure",
+        error instanceof AgentApprovalError?error.code:"dependency_failure");
+      throw error;
+    }
   }
   async execute(id:string,expectedRevision:number,deps:ActorGuardDependencies,
     ctx:RequestContext):Promise<AgentApprovalRecord>{
     const p=await this.require(id);
     const actor=await this.authorize(inputOf(p),this.options.definition.action,deps,ctx);
     if(actor.actorType!=="agent"||!sameAgent(actor,p.agent))return fail("forbidden");
+    let claimed:AgentApprovalRecord;
+    try{
     await this.options.mutationGate.assertMutationAllowed();
     if(!isVersion(expectedRevision)||p.revision!==expectedRevision)return fail("conflict");
     if(p.state!=="approved"||p.decidedBy!==p.approverId)return fail("approval_required");
@@ -202,7 +223,12 @@ export class AgentApprovalService {
     await this.currentTarget(p);
     const w=await this.boundWorkflow(p);
     if(w.state!=="completed"||w.version!==2)return fail("approval_required");
-    const claimed=await this.advance(p,{kind:"claim",now:this.now()});
+    claimed=await this.advance(p,{kind:"claim",now:this.now()});
+    }catch(error){
+      this.audit(deps,ctx,p,actor,"agent_approval.execute","failure",
+        error instanceof AgentApprovalError?error.code:"dependency_failure");
+      throw error;
+    }
     try{
       // Recheck after acquiring the one-use claim. The business adapter performs
       // its own atomic target-version check; reads here are not a transaction lock.

@@ -1,3 +1,5 @@
+import type { AiAuditTrace } from "./ai-trace";
+
 export type AuditCategory =
   | "authentication"
   | "authorization"
@@ -24,6 +26,8 @@ export interface AuditEvent extends RequestContext {
   readonly outcome: AuditOutcome;
   readonly actorId?: string | null;
   readonly actorIdentity?: AuditActorIdentity;
+  /** Trusted AI execution metadata; projected by the shared audit sink. */
+  readonly aiTrace?: AiAuditTrace;
   readonly scopeId?: string | null;
   readonly resourceType?: string;
   readonly resourceId?: string | null;
