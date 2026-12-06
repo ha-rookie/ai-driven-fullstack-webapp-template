@@ -10,3 +10,4 @@ export * from "./oauth-read-http";
 export * from "./agent-approval";
 export * from "./agent-approval-store";
 export * from "./d1-agent-approval-store";
+export * from "./agent-client-lifecycle";

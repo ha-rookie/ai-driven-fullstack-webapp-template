@@ -61,7 +61,12 @@ export async function handleLocalAgentApprovalApi(request:Request,
     const resolveActor=agentPath?async()=>(await registry.resolve(request))?.actor??null:
       ()=>resolveHumanActor(request,db,new Date(now()),sessionPolicy);
     const initial=await resolveActor();
-    if(!initial)return error(rid,401,"authentication_required");
+    if(!initial){
+      if(agentPath)await new D1DurableAuditStore({db,environment}).append({
+        requestId:rid,method:request.method,path:prefix,category:"authentication",action:"agent.authenticate",
+        outcome:"failure",reason:"identity_unavailable"});
+      return error(rid,401,"authentication_required");
+    }
     if(!agentPath&&initial.type!=="human")return error(rid,403,"forbidden");
     if(!agentPath&&initial.type==="human"&&initial.userId!==approverId)return error(rid,403,"forbidden");
     const mode=new OperationModeGuard(new D1OperationModeStore(db,environment),{environment,retryAfterSeconds:30});
@@ -73,7 +78,7 @@ export async function handleLocalAgentApprovalApi(request:Request,
     }
     const events:AuditEvent[]=[];
     const policy:Omit<ActorGuardDependencies,"resolveActor"|"loadMembership">={
-      now,audit:{write:event=>{audit.write(event);if(event.action.startsWith("agent_approval."))events.push(event);}},
+      now,audit:{write:event=>{audit.write(event);if(event.action.startsWith("agent_approval.")||(agentPath&&event.action==="actor.authorize"))events.push(event);}},
       loadResourceAccess:async(_actor,target)=>({scopeId:target.scopeId,allowed:target.scopeId===scopeId&&
         isTarget(target.resourceId)&&await findExampleResourceScopeId(db,target.resourceId)===scopeId}),
       loadEgressGrants:async(scope)=>scope===scopeId?[{scopeId,toolId:action.toolId,action:action.action,mode:"write"}]:[],
