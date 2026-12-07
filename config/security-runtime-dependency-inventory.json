@@ -4,6 +4,18 @@
   "lockfileVersion": 3,
   "packages": [
     {
+      "ref": "pkg_18",
+      "path": "node_modules/@modelcontextprotocol/core",
+      "version": "2.4.0",
+      "name": "@modelcontextprotocol/core"
+    },
+    {
+      "ref": "pkg_19",
+      "path": "node_modules/@modelcontextprotocol/server",
+      "version": "2.4.0",
+      "name": "@modelcontextprotocol/server"
+    },
+    {
       "ref": "pkg_01",
       "path": "node_modules/@pdf-lib/fontkit",
       "version": "1.1.1",
@@ -98,6 +110,12 @@
       "path": "node_modules/write-excel-file",
       "version": "4.1.1",
       "name": "write-excel-file"
+    },
+    {
+      "ref": "pkg_20",
+      "path": "node_modules/zod",
+      "version": "4.6.7",
+      "name": "zod"
     }
   ]
 }
