@@ -2,10 +2,10 @@ import {execFileSync} from "node:child_process";
 import {createHash,randomBytes,randomUUID} from "node:crypto";
 import {expect,test,type Page} from "@playwright/test";
 import {Client,StreamableHTTPClientTransport} from "@modelcontextprotocol/client";
-const endpoint="/api/local/agent-approvals";
+const mcpBase="http://127.0.0.1:4174";
 const quote=(v:string)=>"'"+v.replaceAll("'","''")+"'";
 const sql=(command:string)=>execFileSync(process.platform==="win32"?"npx.cmd":"npx",
-  ["--no-install","wrangler","d1","execute","DB","--local","--command",command,"--json"],
+  ["--no-install","wrangler","d1","execute","DB","--local","--persist-to",".wrangler/mcp-e2e-state","--command",command,"--json"],
   {cwd:process.cwd(),stdio:"pipe",timeout:45000}).toString();
 function fixture(write=true){
   const suffix=randomUUID(),resource="agent-approval-ref-"+suffix,agent="agent-"+suffix,client="client-"+suffix;
@@ -22,7 +22,7 @@ function fixture(write=true){
   return {resource,connection,token};
 }
 const login=async(page:Page,id:"aoi"|"ren")=>{
-  await page.goto("/");
+  await page.goto(mcpBase+"/");
   await page.getByRole("textbox",{name:"ユーザーID",exact:true}).fill(id);
   await page.getByLabel("パスワード",{exact:true}).fill("Workhub-Demo-2026!");
   await page.getByRole("button",{name:"ログイン",exact:true}).click();
@@ -30,11 +30,10 @@ const login=async(page:Page,id:"aoi"|"ren")=>{
   // Same-origin browser fetch sends the local Secure session cookie; Node APIRequestContext on HTTP may not.
   expect(await page.evaluate(async()=> (await fetch("/api/auth/me",{credentials:"same-origin"})).status)).toBe(200);
 };
-test("#273 real Workerd MCP classification, human approval and single approved effect",async({page,baseURL})=>{
+test("#273 real Workerd MCP classification, human approval and single approved effect",async({page})=>{
   test.setTimeout(180000);
-  if(!baseURL||new URL(baseURL).hostname!=="127.0.0.1")throw Error("Local Workerd only");
   const f=fixture(),readOnly=fixture(false);
-  const url=new URL("/api/local/mcp",baseURL);
+  const url=new URL("/api/local/mcp",mcpBase);
   const connect=async(token:string)=>{
     const client=new Client({name:"workhub-local-e2e",version:"1.0.0"});
     await client.connect(new StreamableHTTPClientTransport(url,{
