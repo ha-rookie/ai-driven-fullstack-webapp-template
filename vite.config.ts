@@ -8,7 +8,7 @@ export default defineConfig(({command,mode,isPreview})=>{
   const mcpE2e=command==="serve"&&!isPreview&&mode==="mcp-e2e";
   if(mcpE2e&&(process.env.CLOUDFLARE_ENV||process.env.CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH))
     throw Error("MCP E2E requires the default local Worker configuration");
-  return {plugins:[react(),cloudflare(mcpE2e?{config:{vars:{
+  return {plugins:[react(),cloudflare(mcpE2e?{persistState:{path:".wrangler/mcp-e2e-state"},config:{vars:{
     RUNTIME_ENVIRONMENT:"local",WORKHUB_MCP_ENABLED:"true"
   }}}:undefined)]};
 });
