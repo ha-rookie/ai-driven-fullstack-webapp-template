@@ -35,3 +35,9 @@ the SDK adapter will map structured results without implementing business logic.
 Discovery transport admission, real MCP tools/list and tools/call, SDK
 interoperability, real Host/AS, and optional Write/Approval remain subsequent
 acceptance gates. No production, remote D1, credentials, billing, export or delivery.
+
+## Phase 2: HTTP transport
+
+Change contract: https://github.com/ha-rookie/ai-driven-fullstack-webapp-template/issues/273#issuecomment-7465811495
+
+Pin official server SDK 2.4.0 (Apache-2.0), with published package metadata and integrity from the official servers repository lockfile blob c0812b5dbc3c6d4e26222a7be85be4e2e8c5bf93. Reuse identical core/zod dependencies; npm ci must independently verify the downloaded artifacts. The server SDK owns the HTTP protocol and both modern and stateless legacy framing. Mount only /api/local/mcp, explicitly enabled in Local, with a fresh authorized tool list and fresh server per request, strict loopback Host/Origin, bearer-only and bounded 65536-byte SDK body. No session state, credentials or remote changes. Use existing input/output schema through SDK fromJsonSchema; actual invocation repeats the catalog authorization and shared service guard. No raw request/result audit duplication. Test using official client over the real HTTP handler with SQLite and fresh request context; this is not actual external host or deployed runtime verification.
