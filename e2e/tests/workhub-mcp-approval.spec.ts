@@ -7,11 +7,11 @@ const quote=(v:string)=>"'"+v.replaceAll("'","''")+"'";
 const sql=(command:string)=>execFileSync(process.platform==="win32"?"npx.cmd":"npx",
   ["--no-install","wrangler","d1","execute","DB","--local","--persist-to",".wrangler/mcp-e2e-state","--command",command,"--json"],
   {cwd:process.cwd(),stdio:"pipe",timeout:45000}).toString();
-function fixture(write=true){
+function fixture(write=true,search=false){
   const suffix=randomUUID(),resource="agent-approval-ref-"+suffix,agent="agent-"+suffix,client="client-"+suffix;
   const connection="connection-"+suffix,instance="instance-"+suffix,token=randomBytes(32).toString("base64url");
   const hash=createHash("sha256").update(token).digest("base64url");
-  const grants=JSON.stringify([{scopeId:"workhub-company",toolId:"workhub.inquiry.classify",action:"workhub.inquiry:classify",mode:"read"},...(write?[{scopeId:"workhub-company",toolId:"example_resource.rename",action:"example_resource:write",mode:"write"}]:[])]);
+  const grants=JSON.stringify([{scopeId:"workhub-company",toolId:"workhub.inquiry.classify",action:"workhub.inquiry:classify",mode:"read"},...(write?[{scopeId:"workhub-company",toolId:"example_resource.rename",action:"example_resource:write",mode:"write"}]:[]),...(search?[{scopeId:"workhub-company",toolId:"workhub.travel.search",action:"workhub.travel:search",mode:"read"}]:[])]);
   const now=new Date().toISOString();
   sql("INSERT INTO example_resources(id,name,created_at,updated_at) VALUES("+quote(resource)+",'before',"+quote(now)+","+quote(now)+");"+
     "INSERT INTO example_resource_scope_bindings VALUES("+quote(resource)+",'workhub-company',"+quote(now)+");"+
@@ -19,7 +19,7 @@ function fixture(write=true){
     "INSERT INTO agent_clients VALUES('local',"+quote(client)+",'active',"+quote(grants)+");"+
     "INSERT INTO agent_connections VALUES('local',"+quote(connection)+","+quote(agent)+","+quote(instance)+","+quote(client)+",'workhub-demo-aoi','active',1);"+
     "INSERT INTO agent_credentials VALUES('local',"+quote(hash)+","+quote(connection)+","+(Date.now()+600000)+",'active',"+quote(grants)+");");
-  return {resource,connection,token};
+  return {resource,connection,token,agent,client};
 }
 const login=async(page:Page,id:"aoi"|"ren")=>{
   await page.goto(mcpBase+"/");
@@ -88,5 +88,83 @@ test("#273 real Workerd MCP classification, human approval and single approved e
   }finally{
     await client?.close();await reader?.close();
     sql("UPDATE agent_connections SET consent_active=0 WHERE environment='local' AND id IN ("+quote(f.connection)+","+quote(readOnly.connection)+")");
+  }
+});
+
+test("#273 #305 real Workerd MCP travel search reuses human ACL and never returns hidden or stale records",async({page})=>{
+  test.setTimeout(180000);
+  const f=fixture(false,true),noGrant=fixture(false);
+  const marker="MCPSEARCH-"+randomUUID();
+  const createDraft=async(purpose:string)=>page.evaluate(async value=>{
+    const proof=await fetch("/api/auth/csrf",{credentials:"same-origin"});
+    const {csrfToken}=await proof.json();
+    const r=await fetch("/api/workhub/travel-requests",{method:"POST",credentials:"same-origin",
+      headers:{"content-type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify({
+        destinationOfficeItemId:"workhub-office-nagoya",startDate:"2026-12-10",endDate:"2026-12-11",purpose:value})});
+    return {status:r.status,body:await r.json()};
+  },purpose);
+  const connect=async(token:string)=>{
+    const client=new Client({name:"workhub-search-e2e",version:"1.0.0"});
+    await client.connect(new StreamableHTTPClientTransport(new URL("/api/local/mcp",mcpBase),
+      {requestInit:{headers:{authorization:"Bearer "+token},redirect:"error"}}));
+    return client;
+  };
+  let client:Client|undefined,reader:Client|undefined;
+  try{
+    await login(page,"ren");
+    const hidden=await createDraft(marker+" confidential manager");
+    expect(hidden.status).toBe(201);
+    await page.context().clearCookies();await login(page,"aoi");
+    const own=await createDraft(marker+" own");
+    expect(own.status).toBe(201);
+    const ownId=String(own.body.request.id),hiddenId=String(hidden.body.request.id);
+    const web=await page.evaluate(async q=>{
+      const r=await fetch("/api/workhub/search?category=requests&q="+encodeURIComponent(q),{credentials:"same-origin"});
+      return {status:r.status,body:await r.json()};
+    },marker);
+    expect(web.status).toBe(200);expect(web.body.results.map((r:{resourceId:string})=>r.resourceId)).toEqual([ownId]);
+    client=await connect(f.token);reader=await connect(noGrant.token);
+    expect((await client.listTools()).tools.map(t=>t.name)).toContain("workhub.travel.search");
+    expect((await reader.listTools()).tools.map(t=>t.name)).not.toContain("workhub.travel.search");
+    const call=async(c:Client,args:Record<string,unknown>={text:marker})=>
+      await c.callTool({name:"workhub.travel.search",arguments:args}) as
+        {isError?:boolean;structuredContent?:{results?:unknown[];coverage?:string}};
+    const deny=async(c:Client,args:Record<string,unknown>={text:marker})=>{
+      let denied=false;try{denied=(await call(c,args)).isError===true;}catch{denied=true;}
+      expect(denied).toBe(true);
+    };
+    const before=await call(client);
+    expect(before.isError).not.toBe(true);
+    expect(before.structuredContent).toEqual({results:web.body.results,coverage:"bounded_first_page"});
+    expect(JSON.stringify(before)).not.toContain(hiddenId);
+    expect(JSON.stringify(before)).not.toContain("confidential manager");
+    await deny(reader);
+    await deny(client,{text:marker,scopeId:"foreign"});
+    const none=await call(client,{text:marker+" confidential manager"});
+    expect(none.isError).not.toBe(true);expect(none.structuredContent?.results).toEqual([]);
+    // The old index still contains the formerly visible record. Current ownership wins.
+    sql("UPDATE reference_travel_requests SET requester_id='workhub-demo-ren' WHERE id="+quote(ownId));
+    const stale=await call(client);
+    expect(stale.isError).not.toBe(true);expect(stale.structuredContent?.results).toEqual([]);
+    sql("UPDATE reference_travel_requests SET requester_id='workhub-demo-aoi' WHERE id="+quote(ownId));
+    sql("UPDATE operation_modes SET ai_global_enabled=0 WHERE environment='local'");
+    await deny(client);
+    sql("UPDATE operation_modes SET ai_global_enabled=1 WHERE environment='local'");
+    sql("UPDATE agent_clients SET grants_json='[]' WHERE environment='local' AND id="+quote(f.client));
+    await deny(client);
+    const evidence=JSON.parse(sql("SELECT record_json FROM durable_audit_events WHERE actor_id="+quote(f.agent)+";"+
+      "SELECT record_json FROM usage_ledger WHERE json_extract(record_json,'$.action')='workhub.travel.search';"+
+      "SELECT id,version,status FROM reference_travel_requests WHERE id IN ("+quote(ownId)+","+quote(hiddenId)+");"));
+    const rows=evidence.flatMap((r:{results?:unknown[]})=>r.results??[]);
+    expect(rows).toContainEqual({id:ownId,version:1,status:"draft"});
+    expect(rows).toContainEqual({id:hiddenId,version:1,status:"draft"});
+    expect(JSON.stringify(rows)).toContain("workhub.travel.search");
+    expect(JSON.stringify(rows)).not.toContain(marker);expect(JSON.stringify(rows)).not.toContain(f.token);
+    sql("UPDATE agent_connections SET consent_active=0 WHERE environment='local' AND id="+quote(f.connection));
+    await deny(client);
+  }finally{
+    await client?.close();await reader?.close();
+    sql("UPDATE operation_modes SET ai_global_enabled=1 WHERE environment='local';"+
+      "UPDATE agent_connections SET consent_active=0 WHERE environment='local' AND id IN ("+quote(f.connection)+","+quote(noGrant.connection)+")");
   }
 });
