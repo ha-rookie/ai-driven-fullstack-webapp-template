@@ -66,7 +66,7 @@ test("#420 OSV querybatch uses one fixed public endpoint and all 19 reviewed ver
 
 test("#420 only matched real OSV identifiers and reviewed package refs survive projection", async () => {
   const data = sample();
-  data.results[0] = { vulns: [
+  data.results[inventory.packages.findIndex(item => item.ref === "pkg_01")] = { vulns: [
     { id: "GHSA-vqj2-4v8m-8vrq", modified: "2026-10-16T21:00:00Z" },
   ] } as never;
   data.results[inventory.packages.findIndex(item => item.ref === "pkg_07")] = { vulns: [
