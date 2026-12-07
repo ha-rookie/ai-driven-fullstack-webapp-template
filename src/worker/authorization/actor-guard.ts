@@ -111,8 +111,9 @@ const allowsRole = (policy: RolePolicy | undefined, definition: ActorActionDefin
  * authorizeActorAction (including authoritative resource ACL) on every call. */
 export async function canDiscoverAgentAction(scopeId: string, definition: ActorActionDefinition,
   dependencies: Pick<ActorGuardDependencies, "resolveActor" | "loadMembership" | "loadEgressGrants" | "now">,
+  allowWriteMetadata = false,
 ): Promise<boolean> {
-  if (!isId(scopeId) || !isId(definition.toolId) || !isId(definition.action) || definition.mode !== "read")
+  if (!isId(scopeId) || !isId(definition.toolId) || !isId(definition.action) || (definition.mode !== "read" && !(allowWriteMetadata && definition.mode === "write")))
     return false;
   const actor = await dependencies.resolveActor();
   if (!actor || actor.type !== "agent" || !identityOf(actor) || !current(actor, dependencies.now()))
