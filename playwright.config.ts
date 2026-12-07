@@ -35,7 +35,7 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "npm run workhub:seed:local && npm run dev -- --host 127.0.0.1 --port 4173",
+    command: "npm run workhub:seed:local && npm run dev -- --host 127.0.0.1 --port 4173 --mode mcp-e2e",
     url: `http://127.0.0.1:4173${harnessUrl}`,
     reuseExistingServer: false,
     timeout: 90_000,
