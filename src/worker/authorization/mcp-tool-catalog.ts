@@ -53,7 +53,7 @@ const travelSearchDescriptor=()=>({name:travelSearchAction.toolId,version:1,risk
   outputSchema:{type:"object",additionalProperties:false,required:["results","coverage"],properties:{
     coverage:{const:"bounded_first_page"},results:{type:"array",maxItems:20,items:{type:"object",additionalProperties:false,
       required:["resourceType","resourceId","category","title"],properties:{
-        resourceType:{const:"travel_request"},resourceId:{type:"string"},category:{const:"requests"},title:{type:"string"},
+        resourceType:{const:"workhub.travel_request"},resourceId:{type:"string"},category:{const:"requests"},title:{type:"string"},
         snippet:{type:"string"},actionTarget:{type:"string"},sourceUpdatedAt:{type:"string"}}}}}}});
 export type McpToolDescriptor=ReturnType<typeof descriptor>|ReturnType<typeof proposalDescriptor>|ReturnType<typeof executeDescriptor>|ReturnType<typeof travelSearchDescriptor>;
 const exact=(raw:unknown,keys:string[]):raw is Record<string,unknown>=>!!raw&&typeof raw==="object"&&
