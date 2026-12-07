@@ -150,7 +150,12 @@ const run = (args) => execFileSync("npx", ["wrangler", ...args], {
 });
 
 // Intentionally local-only. Do not add --remote or a Production database identifier here.
-run(["d1", "migrations", "apply", "DB", "--local"]);
-run(["d1", "execute", "DB", "--local", "--command", sql]);
+const args = process.argv.slice(2);
+if (args.length > 1 || (args.length === 1 && args[0] !== "--mcp-e2e")) {
+  throw Error("Unsupported local demo seed option");
+}
+const persistence = args.length === 1 ? ["--persist-to", ".wrangler/mcp-e2e-state"] : [];
+run(["d1", "migrations", "apply", "DB", "--local", ...persistence]);
+run(["d1", "execute", "DB", "--local", ...persistence, "--command", sql]);
 
 console.log("WORKHUB local demo users, Office and read-only Expense Category masters, and normal operation mode seeded. Demo password: Workhub-Demo-2026!");
