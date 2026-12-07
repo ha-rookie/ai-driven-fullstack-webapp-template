@@ -7,7 +7,7 @@ import {createAgentRateLimiter,quotaRejectionAudit,quotaRejectionResponse,
 import {sameAiAgent} from "./ai-operation-control";
 
 type Agent=Extract<AuditActorIdentity,{actorType:"agent"}>;
-type Tool="example_resource.rename"|"workhub.inquiry.classify";
+type Tool="example_resource.rename"|"workhub.inquiry.classify"|"workhub.travel.search";
 const limit=(burst:number,quota:number,concurrency:number)=>({burst,quota,concurrency});
 const policy=(read:boolean):QuotaPolicy=>({burstWindowSeconds:10,rollingWindowSeconds:60,leaseSeconds:30,
   limits:{agent:limit(read?16:64,read?8:64,2),user:limit(5000,5000,16),
@@ -21,7 +21,7 @@ export class AgentQuotaAdmissionError extends Error{
  * Caller retains current authorization, emergency stop, and effect fences.
  * Never use caller-provided quota policy, actor, scope or lease. */
 export function createLocalAgentQuotaSession(db:D1Database,ctx:RequestContext,toolId:Tool,environment:"local"|"test"="local"){
-  if(toolId!=="example_resource.rename"&&toolId!=="workhub.inquiry.classify")throw new AgentQuotaAdmissionError();
+  if(toolId!=="example_resource.rename"&&toolId!=="workhub.inquiry.classify"&&toolId!=="workhub.travel.search")throw new AgentQuotaAdmissionError();
   const risk=toolId==="example_resource.rename"?"write":"read";
   const store=new D1AgentQuotaStore(db,environment);
   const limiter=createAgentRateLimiter(store,{[risk]:policy(risk==="read")});
