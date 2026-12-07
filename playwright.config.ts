@@ -34,11 +34,19 @@ export default defineConfig({
       },
     },
   ],
-  webServer: {
-    command: "npm run workhub:seed:local && npm run dev -- --host 127.0.0.1 --port 4173 --mode mcp-e2e",
-    url: `http://127.0.0.1:4173${harnessUrl}`,
-    reuseExistingServer: false,
-    timeout: 90_000,
-  },
+  webServer: [
+    {
+      command: "npm run workhub:seed:local && npm run dev -- --host 127.0.0.1 --port 4173 --strictPort",
+      url: `http://127.0.0.1:4173${harnessUrl}`,
+      reuseExistingServer: false,
+      timeout: 90_000,
+    },
+    {
+      command: "npm run workhub:seed:local -- --mcp-e2e && npm run dev -- --host 127.0.0.1 --port 4174 --strictPort --mode mcp-e2e",
+      url: `http://127.0.0.1:4174${harnessUrl}`,
+      reuseExistingServer: false,
+      timeout: 90_000,
+    },
+  ],
   outputDir: "test-results/browser-e2e",
 });
