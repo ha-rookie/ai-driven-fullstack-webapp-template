@@ -12,13 +12,16 @@ import { D1DurableAuditStore, type AuditEvent, type AuditLogger, type RequestCon
 import { readJsonBody, apiErrorResponse, requireCsrfProtection, csrfGuardFailureResponse } from "./http";
 import { OperationModeGuard, operationModeRejectionResponse } from "./http/operation-mode";
 import { resolveWorkhubRuntimeEnvironment, isWorkhubDemoEnabled } from "./workhub-login";
-import type { SessionPolicy } from "./auth";
+import { DEFAULT_SESSION_POLICY, type SessionPolicy } from "./auth";
 
 const prefix="/api/local/agent-approvals";
 const scopeId="workhub-company";
 const approverId="workhub-demo-ren";
-const action:ActorActionDefinition={toolId:"example_resource.rename",action:approvedRenameAction,mode:"write",
+export const localApprovalAction:ActorActionDefinition={toolId:"example_resource.rename",action:approvedRenameAction,mode:"write",
   userPolicy:{[approvedRenameAction]:["employee"]}};
+const action=localApprovalAction;
+export const localApprovalEgressGrants:ActorGuardDependencies["loadEgressGrants"]=async(scope)=>scope===scopeId?
+  [{scopeId,toolId:action.toolId,action:action.action,mode:"write"}]:[];
 const humanDecision:ActorActionDefinition={toolId:"example_resource.approval",action:"example_resource:approve",mode:"write",
   userPolicy:{"example_resource:approve":["manager"]}};
 const isId=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9._:-]{1,128}$/u.test(v);
@@ -41,6 +44,27 @@ export async function handleLocalAgentApprovalApi(request:Request,
   ctx:RequestContext,sessionPolicy:SessionPolicy,audit:AuditLogger):Promise<Response|null>{
   const url=new URL(request.url);
   if(url.pathname!==prefix&&!url.pathname.startsWith(prefix+"/"))return null;
+  return runLocalAgentApproval(request,env,ctx,sessionPolicy,audit,url.pathname.slice(prefix.length));
+}
+
+type ApprovalEnv={DB:D1Database;RUNTIME_ENVIRONMENT?:string;WORKHUB_DEMO_MODE?:string};
+type AgentApprovalCommand={kind:"propose";raw:unknown}|{kind:"execute";approvalId:string;raw:unknown};
+/** Internal MCP entrypoint: only server-selected agent commands; never human decisions. */
+export async function executeLocalMcpApproval(request:Request,env:ApprovalEnv&{WORKHUB_MCP_ENABLED?:string},
+  ctx:RequestContext,audit:AuditLogger,command:AgentApprovalCommand):Promise<Response>{
+  const url=new URL(request.url),origin=request.headers.get("origin");
+  if(env.RUNTIME_ENVIRONMENT!=="local"||env.WORKHUB_MCP_ENABLED!=="true"||
+    url.pathname!=="/api/local/mcp"||request.method!=="POST"||
+    request.headers.has("cookie")||url.search||url.hash||url.username||url.password||
+    (origin!==null&&origin!==url.origin))return error(ctx.requestId,403,"forbidden");
+  if(command.kind==="execute"&&!isId(command.approvalId))return error(ctx.requestId,400,"invalid_request");
+  return runLocalAgentApproval(request,env,ctx,DEFAULT_SESSION_POLICY,audit,
+    command.kind==="propose"?"/propose":"/"+command.approvalId+"/execute",command);
+}
+
+async function runLocalAgentApproval(request:Request,env:ApprovalEnv,ctx:RequestContext,
+  sessionPolicy:SessionPolicy,audit:AuditLogger,tail:string,command?:AgentApprovalCommand):Promise<Response>{
+  const url=new URL(request.url);
   const rid=ctx.requestId;
   if(!["localhost","127.0.0.1","[::1]"].includes(url.hostname)||
     (env.RUNTIME_ENVIRONMENT!==undefined&&env.RUNTIME_ENVIRONMENT!=="local"))return error(rid,404,"not_found");
@@ -52,7 +76,6 @@ export async function handleLocalAgentApprovalApi(request:Request,
     if(environment!=="local"||!isWorkhubDemoEnabled(environment,env.WORKHUB_DEMO_MODE))
       return error(rid,404,"not_found");
     if(url.search)return error(rid,400,"invalid_request");
-    const tail=url.pathname.slice(prefix.length);
     const match=tail.match(/^\/([A-Za-z0-9._:-]{1,128})\/(decide|execute)$/u);
     const list=tail===""&&request.method==="GET";
     const propose=tail==="/propose"&&request.method==="POST";
@@ -70,7 +93,7 @@ export async function handleLocalAgentApprovalApi(request:Request,
     const initial=await resolveActor();
     if(!initial){
       if(agentPath)await new D1DurableAuditStore({db,environment}).append({
-        requestId:rid,method:request.method,path:prefix,category:"authentication",action:"agent.authenticate",
+        requestId:rid,method:request.method,path:ctx.path,category:"authentication",action:"agent.authenticate",
         outcome:"failure",reason:"identity_unavailable"});
       return error(rid,401,"authentication_required");
     }
@@ -88,7 +111,7 @@ export async function handleLocalAgentApprovalApi(request:Request,
       now,audit:{write:event=>{audit.write(event);if(event.action.startsWith("agent_approval.")||(agentPath&&event.action==="actor.authorize"))events.push(event);}},
       loadResourceAccess:async(_actor,target)=>({scopeId:target.scopeId,allowed:target.scopeId===scopeId&&
         isTarget(target.resourceId)&&await findExampleResourceScopeId(db,target.resourceId)===scopeId}),
-      loadEgressGrants:async(scope)=>scope===scopeId?[{scopeId,toolId:action.toolId,action:action.action,mode:"write"}]:[],
+      loadEgressGrants:localApprovalEgressGrants,
     };
     const deps:ActorGuardDependencies=agentPath?registeredAgentDependencies(request,registry,db,policy):
       {...policy,resolveActor,loadMembership:(id,scope)=>findScopeMembership(db,id,scope)};
@@ -118,7 +141,7 @@ export async function handleLocalAgentApprovalApi(request:Request,
       }
       return json({items});
     }
-    const body=await readJsonBody(request,{maxBytes:16384});
+    const body=command?{ok:true as const,value:command.raw}:await readJsonBody(request,{maxBytes:16384});
     if(!body.ok)return error(rid,body.status,body.code);
     let result:AgentApprovalRecord|undefined,failed:unknown;
     try{
