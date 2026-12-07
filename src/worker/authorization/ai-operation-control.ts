@@ -7,7 +7,9 @@ import {authorizeActorAction,type ActorActionDefinition,type ActorGuardDependenc
 import type {AuditActorIdentity,RequestContext} from "../audit/types";
 import type {OperationModeGuard} from "../http/operation-mode";
 
-export const AI_CONTROL_TOOLS=["example_resource.rename","workhub.inquiry.classify"] as const;
+export const travelSearchAction:ActorActionDefinition={toolId:"workhub.travel.search",action:"workhub.travel:search",mode:"read",
+  userPolicy:{"workhub.travel:search":["newcomer","employee","manager","accounting","corporate","system_admin"]}};
+export const AI_CONTROL_TOOLS=["example_resource.rename","workhub.inquiry.classify","workhub.travel.search"] as const;
 export type AiControlTool=typeof AI_CONTROL_TOOLS[number];
 export const AI_CONTROL_STAGES=["start","execute","provider_invoke","provider_publish","inspect","cleanup"] as const;
 export type AiControlStage=typeof AI_CONTROL_STAGES[number];
@@ -16,6 +18,7 @@ const flags=defineFeatureFlags({
   ai_tool_example_rename:{defaultValue:true},
   ai_tool_inquiry_classify:{defaultValue:true},
   ai_provider_local_score:{defaultValue:true},
+  ai_tool_travel_search:{defaultValue:true},
 });
 type FlagKey=keyof typeof flags;
 const tools:Readonly<Record<AiControlTool,{readonly definition:ActorActionDefinition;readonly flag:FlagKey;
@@ -25,6 +28,7 @@ const tools:Readonly<Record<AiControlTool,{readonly definition:ActorActionDefini
       userPolicy:{"example_resource:write":["employee"]}},
     flag:"ai_tool_example_rename",stages:["start","execute","inspect","cleanup"],
   },
+  "workhub.travel.search":{definition:travelSearchAction,flag:"ai_tool_travel_search",stages:["start"]},
   "workhub.inquiry.classify":{
     definition:{toolId:"workhub.inquiry.classify",action:"workhub.inquiry:classify",mode:"read",
       userPolicy:{"workhub.inquiry:classify":["employee"]}},
@@ -107,7 +111,7 @@ export function createLocalAiBoundary(env:{DB:D1Database},operationMode:Pick<Ope
       try{
         const state=await new D1OperationModeStore(env.DB,"local").readAiControl();
         if(!state.global)return {allowed:false as const,reason:"global_disabled" as const};
-        if(!(tool==="example_resource.rename"?state.rename:state.triage))
+        if((tool==="example_resource.rename"&&!state.rename)||(tool==="workhub.inquiry.classify"&&!state.triage))
           return {allowed:false as const,reason:"tool_disabled" as const};
         if((stage==="provider_invoke"||stage==="provider_publish")&&!state.provider)
           return {allowed:false as const,reason:"provider_disabled" as const};
