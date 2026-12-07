@@ -30,8 +30,8 @@ export async function handleLocalMcpHttp(request:Request,env:LocalMcpEnv,ctx:Req
       for(const tool of listing.tools){
         server.registerTool(tool.name,{
           description:tool.description,inputSchema:fromJsonSchema(tool.inputSchema),
-          outputSchema:fromJsonSchema(tool.outputSchema),annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},
-          _meta:{"workhub/toolVersion":tool.version},
+          outputSchema:fromJsonSchema(tool.outputSchema),annotations:{readOnlyHint:tool.risk==="read",destructiveHint:false,openWorldHint:false,idempotentHint:false},
+          _meta:{"workhub/toolVersion":tool.version,"workhub/risk":tool.risk,...(tool.risk==="write"?{"workhub/humanApprovalRequired":true}:{})},
         },async args=>{
           const result=await catalog.call(tool.name,args);
           if(result.kind==="error")return {isError:true,content:[{type:"text",text:result.code+

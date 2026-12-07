@@ -6,9 +6,10 @@ import type {AuditLogger,RequestContext} from "../audit/types";
 import {executeLocalDecisionTriage,triageAction,triageEgressGrants,triageScopeId,
   type LocalDecisionTriageEnv} from "../decision-triage-api";
 import {isWorkhubDemoEnabled} from "../workhub-login";
+import {executeLocalMcpApproval,localApprovalAction,localApprovalEgressGrants} from "../agent-approval-api";
 
 export interface LocalMcpEnv extends LocalDecisionTriageEnv {WORKHUB_MCP_ENABLED?:string}
-type ErrorCode="disabled"|"unauthorized"|"forbidden"|"invalid_input"|"rate_limited"|"usage_unconfirmed"|"unavailable";
+type ErrorCode="disabled"|"unauthorized"|"forbidden"|"invalid_input"|"rate_limited"|"usage_unconfirmed"|"conflict"|"unavailable";
 type Failure={kind:"error";code:ErrorCode;retryAfterSeconds?:number};
 const fail=(code:ErrorCode):Failure=>({kind:"error",code});
 const descriptor=()=>({
@@ -26,12 +27,32 @@ const descriptor=()=>({
       providerId:{type:"string"},modelId:{type:"string"},threshold:{type:"number",minimum:0,maximum:1},
       errorCategory:{enum:["not_configured","invalid_request","unauthorized","rate_limited","timeout","unavailable","invalid_response"]}}}
 });
-export type McpToolDescriptor=ReturnType<typeof descriptor>;
+const approvalIdPattern="^[A-Za-z0-9._:-]{1,128}$";
+const approvalOutput=()=>({type:"object",additionalProperties:false,
+  required:["id","state","revision","resourceId","targetVersion"],
+  properties:{id:{type:"string",pattern:approvalIdPattern},state:{enum:["pending","executed"]},
+    revision:{type:"integer",minimum:1},resourceId:{type:"string",pattern:"^agent-approval-ref-[A-Za-z0-9._:-]{1,100}$"},
+    targetVersion:{type:"integer",minimum:1}}});
+const proposalDescriptor=()=>({name:"example_resource.rename.propose",version:1,risk:"write" as const,
+  description:"Request a rename for human review; never applies the rename. Do not retry an uncertain proposal.",
+  inputSchema:{type:"object",additionalProperties:false,required:["scopeId","resourceId","expectedTargetVersion","name","reason"],
+    properties:{scopeId:{type:"string",const:triageScopeId},resourceId:{type:"string",pattern:"^agent-approval-ref-[A-Za-z0-9._:-]{1,100}$"},
+      expectedTargetVersion:{type:"integer",minimum:1,maximum:Number.MAX_SAFE_INTEGER},name:{type:"string",minLength:1,maxLength:120},
+      reason:{type:"string",minLength:1,maxLength:512}}},
+  outputSchema:approvalOutput()});
+const executeDescriptor=()=>({name:"example_resource.rename.execute",version:1,risk:"write" as const,
+  description:"Execute only the fixed previously human-approved rename at the expected proposal revision; never approve or retry automatically.",
+  inputSchema:{type:"object",additionalProperties:false,required:["approvalId","expectedRevision"],
+    properties:{approvalId:{type:"string",pattern:approvalIdPattern},expectedRevision:{type:"integer",minimum:1,maximum:Number.MAX_SAFE_INTEGER}}},
+  outputSchema:approvalOutput()});
+export type McpToolDescriptor=ReturnType<typeof descriptor>|ReturnType<typeof proposalDescriptor>|ReturnType<typeof executeDescriptor>;
+const exact=(raw:unknown,keys:string[]):raw is Record<string,unknown>=>!!raw&&typeof raw==="object"&&
+  Object.getPrototypeOf(raw)===Object.prototype&&Reflect.ownKeys(raw).length===keys.length&&
+  keys.every(key=>{const d=Object.getOwnPropertyDescriptor(raw,key);return !!d&&"value" in d;});
 type ListResult={kind:"ok";tools:readonly McpToolDescriptor[]}|Failure;
 type CallResult={kind:"ok";result:unknown}|Failure;
 
-/** Server-only reference adapter. No route or protocol is mounted here.
- * The future official SDK owns framing, input size and schema validation.
+/** Server-only reference adapter. The optional HTTP SDK owns framing and schema validation.
  * Neither metadata discovery nor an earlier successful call grants execution. */
 export function createLocalMcpToolCatalog(request:Request,env:LocalMcpEnv,
   ctx:RequestContext,audit:AuditLogger){
@@ -59,19 +80,47 @@ export function createLocalMcpToolCatalog(request:Request,env:LocalMcpEnv,
         loadMembership:(userId,scopeId)=>findScopeMembership(env.DB,userId,scopeId),
         loadEgressGrants:triageEgressGrants,
       });
-      return {kind:"ok",tools:allowed?[descriptor()]:[]};
+      const tools:McpToolDescriptor[]=allowed?[descriptor()]:[];
+      const approvalAllowed=await canDiscoverAgentAction(triageScopeId,localApprovalAction,{
+        resolveActor:async()=>entry.actor,now:Date.now,
+        loadMembership:(userId,scopeId)=>findScopeMembership(env.DB,userId,scopeId),
+        loadEgressGrants:localApprovalEgressGrants,
+      },true);
+      if(approvalAllowed)tools.push(proposalDescriptor(),executeDescriptor());
+      return {kind:"ok",tools};
     }catch{return fail("unavailable");}
   }
   async function call(name:unknown,args:unknown):Promise<CallResult>{
     const available=await list();
     if(available.kind==="error")return available;
-    if(name!==triageAction.toolId||available.tools.length!==1){denied();return fail("forbidden");}
+    if(!available.tools.some(tool=>tool.name===name)){denied();return fail("forbidden");}
     try{
-      const response=await executeLocalDecisionTriage(request,env,ctx,audit,args);
-      if(response.ok)return {kind:"ok",result:await response.json()};
+      let response:Response;
+      if(name===triageAction.toolId){
+        response=await executeLocalDecisionTriage(request,env,ctx,audit,args);
+      }else if(name===proposalDescriptor().name){
+        if(!exact(args,["scopeId","resourceId","expectedTargetVersion","name","reason"])||typeof args.name!=="string")
+          return fail("invalid_input");
+        response=await executeLocalMcpApproval(request,env,ctx,audit,{kind:"propose",raw:{
+          scopeId:args.scopeId,resourceId:args.resourceId,expectedTargetVersion:args.expectedTargetVersion,
+          paramsJson:JSON.stringify({name:args.name}),reason:args.reason}});
+      }else if(name===executeDescriptor().name){
+        if(!exact(args,["approvalId","expectedRevision"])||typeof args.approvalId!=="string")
+          return fail("invalid_input");
+        response=await executeLocalMcpApproval(request,env,ctx,audit,{kind:"execute",approvalId:args.approvalId,
+          raw:{expectedRevision:args.expectedRevision}});
+      }else return fail("forbidden");
+      if(response.ok){
+        if(name===triageAction.toolId)return {kind:"ok",result:await response.json()};
+        const raw=await response.json() as Record<string,unknown>;
+        if(raw.state!==(name===proposalDescriptor().name?"pending":"executed"))return fail("unavailable");
+        return {kind:"ok",result:{id:raw.id,state:raw.state,revision:raw.revision,resourceId:raw.resourceId,
+          targetVersion:raw.targetVersion}};
+      }
       if(response.status===400||response.status===413||response.status===422)return fail("invalid_input");
       if(response.status===401)return fail("unauthorized");
       if(response.status===403||response.status===404)return fail("forbidden");
+      if(response.status===409)return fail("conflict");
       if(response.status===429){
         const seconds=Number(response.headers.get("retry-after"));
         return {kind:"error",code:"rate_limited",...(Number.isSafeInteger(seconds)&&seconds>0?{retryAfterSeconds:seconds}:{})};
