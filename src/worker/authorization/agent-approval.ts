@@ -138,7 +138,7 @@ export class AgentApprovalService {
       w.requesterId!==p.requesterId||w.submissionKey!==p.id)return fail("conflict");
     return w;
   }
-  async propose(raw:unknown,deps:ActorGuardDependencies,ctx:RequestContext):Promise<AgentApprovalRecord>{
+  async propose(raw:unknown,deps:ActorGuardDependencies,ctx:RequestContext,idempotencyKey?:string):Promise<AgentApprovalRecord>{
     // Exact plain JSON command; actor/risk/approver/expiry are never client fields.
     if(!raw||typeof raw!=="object"||Object.getPrototypeOf(raw)!==Object.prototype)return fail("invalid_input");
     const keys=["scopeId","resourceId","expectedTargetVersion","paramsJson","reason"];
@@ -160,7 +160,12 @@ export class AgentApprovalService {
     await this.options.mutationGate.assertMutationAllowed();
     const approver=await this.options.resolveApprover(target,actor);
     if(!isId(approver)||approver===actor.delegatedUserId)return fail("forbidden");
-    const id=this.options.generateId(),expiresAt=this.now()+this.options.ttlMs;
+    if(idempotencyKey!==undefined&&!/^[A-Za-z0-9._:-]{16,128}$/u.test(idempotencyKey))return fail("invalid_input");
+    const id=idempotencyKey===undefined?this.options.generateId():"proposal-"+Array.from(new Uint8Array(
+      await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify([
+        this.options.environment,actor.actorId,actor.agentInstanceId,actor.clientId,actor.delegatedUserId,
+        d.action.toolId,idempotencyKey])))),b=>b.toString(16).padStart(2,"0")).join("");
+    const expiresAt=this.now()+this.options.ttlMs;
     if(!isId(id)||!Number.isSafeInteger(expiresAt))return fail("invalid_input");
     const p:AgentProposalSnapshot={id,environment:this.options.environment,agent:{...actor},
       requesterId:actor.delegatedUserId,approverId:approver,scopeId,resourceId,toolId:d.action.toolId,
@@ -168,7 +173,18 @@ export class AgentApprovalService {
       paramsJson,reason,expiresAt};
     await this.currentTarget(p);
     await this.options.aiEffectGate?.(target,"start",actor,deps,ctx);
-    if(!await this.options.store.create(p))return fail("conflict");
+    if(!await this.options.store.create(p)){
+      if(idempotencyKey===undefined)return fail("conflict");
+      const existing=await this.require(id);
+      if(!sameAgent(existing.agent,p.agent)||existing.scopeId!==p.scopeId||existing.resourceId!==p.resourceId||
+        existing.targetVersion!==p.targetVersion||existing.paramsJson!==p.paramsJson||existing.reason!==p.reason||
+        existing.approverId!==p.approverId||existing.policyVersion!==p.policyVersion||existing.action!==p.action||
+        existing.toolId!==p.toolId||existing.state!=="pending"||existing.expiresAt<=this.now())return fail("conflict");
+      const w=await this.boundWorkflow(existing);
+      if(w.state!=="active"||w.version!==1)return fail("conflict");
+      await this.options.aiEffectGate?.(target,"start",actor,deps,ctx);
+      return existing;
+    }
     const saved=await this.require(id);
     const workflow=await this.workflow(p).start({submissionKey:id,resourceType:workflowKey,resourceId:id,
       definitionKey:workflowKey,definitionVersion:1,requesterId:p.requesterId,requestId:ctx.requestId});
