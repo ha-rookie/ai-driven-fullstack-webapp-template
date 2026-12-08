@@ -73,6 +73,8 @@ import {
   InMemorySearchCursorCodec,
   SearchApplicationService,
   SearchRequestError,
+  type SearchAuthorizationService,
+  type SearchResultHydrator,
   applySearchIndexProjection,
 } from "./search";
 import {
@@ -216,24 +218,22 @@ const refreshTravelSearchIndex = async (
   }
 };
 
-const createWorkhubSearch = (
-  principalId: string,
-  services: ReturnType<typeof createServices>,
-  environment: string,
-) => new SearchApplicationService(
-  new D1SearchProvider(services.db),
-  {
+/** Shared current resource authorization and hydration. Both human and agent
+ * search use these exact ports; the index never grants access. */
+const travelSearchPorts = (services: ReturnType<typeof createServices>, environment: string) => {
+  const canRead=(principalId:string,resourceId:string)=>canReadTravelResource(principalId,resourceId,services,environment);
+  const authorization:SearchAuthorizationService={
     async authorizeBatch(input) {
       const decisions = [];
       for (const candidate of input.candidates) {
         const allowed = candidate.resourceType === WORKHUB_TRAVEL_RESOURCE_TYPE
-          && await canReadTravelResource(principalId, candidate.resourceId, services, environment);
+          && await canRead(input.principal.principalId, candidate.resourceId);
         decisions.push({ resourceType: candidate.resourceType, resourceId: candidate.resourceId, allowed });
       }
       return decisions;
     },
-  },
-  {
+  };
+  const hydrator:SearchResultHydrator={
     async hydrateBatch(input) {
       const results = [];
       for (const candidate of input.candidates) {
@@ -252,9 +252,24 @@ const createWorkhubSearch = (
       }
       return results;
     },
-  },
-  searchCursorCodec,
-);
+  };
+  return {provider:new D1SearchProvider(services.db),authorization,hydrator,canRead};
+};
+export const createWorkhubTravelSearchPorts=(db:D1Database,environment:string)=>
+  travelSearchPorts(createServices(db,environment),environment);
+
+const createWorkhubSearch = (
+  principalId: string,
+  services: ReturnType<typeof createServices>,
+  environment: string,
+) => {
+  const ports=travelSearchPorts(services,environment);
+  // Human API resolves principal from its authenticated session; preserve the
+  // original binding even if a future caller supplies a different principal.
+  return new SearchApplicationService(ports.provider,{
+    authorizeBatch:input=>ports.authorization.authorizeBatch({...input,principal:{...input.principal,principalId}}),
+  },ports.hydrator,searchCursorCodec);
+};
 
 const timelineFor = (
   principalId: string,

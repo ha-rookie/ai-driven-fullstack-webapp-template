@@ -7,6 +7,8 @@ import {executeLocalDecisionTriage,triageAction,triageEgressGrants,triageScopeId
   type LocalDecisionTriageEnv} from "../decision-triage-api";
 import {isWorkhubDemoEnabled} from "../workhub-login";
 import {executeLocalMcpApproval,localApprovalAction,localApprovalEgressGrants} from "../agent-approval-api";
+import {travelSearchAction} from "./ai-operation-control";
+import {executeLocalMcpTravelSearch,travelSearchEgressGrants,travelSearchScopeId} from "./mcp-travel-search";
 
 export interface LocalMcpEnv extends LocalDecisionTriageEnv {WORKHUB_MCP_ENABLED?:string}
 type ErrorCode="disabled"|"unauthorized"|"forbidden"|"invalid_input"|"rate_limited"|"usage_unconfirmed"|"conflict"|"unavailable";
@@ -45,7 +47,15 @@ const executeDescriptor=()=>({name:"example_resource.rename.execute",version:1,r
   inputSchema:{type:"object",additionalProperties:false,required:["approvalId","expectedRevision"],
     properties:{approvalId:{type:"string",pattern:approvalIdPattern},expectedRevision:{type:"integer",minimum:1,maximum:Number.MAX_SAFE_INTEGER}}},
   outputSchema:approvalOutput()});
-export type McpToolDescriptor=ReturnType<typeof descriptor>|ReturnType<typeof proposalDescriptor>|ReturnType<typeof executeDescriptor>;
+const travelSearchDescriptor=()=>({name:travelSearchAction.toolId,version:1,risk:"read" as const,
+  description:"Find authorized Local travel requests using the same current ACL as Web search. Bounded first page only, not an exhaustive listing.",
+  inputSchema:{type:"object",additionalProperties:false,required:["text"],properties:{text:{type:"string",minLength:1,maxLength:512}}},
+  outputSchema:{type:"object",additionalProperties:false,required:["results","coverage"],properties:{
+    coverage:{const:"bounded_first_page"},results:{type:"array",maxItems:20,items:{type:"object",additionalProperties:false,
+      required:["resourceType","resourceId","category","title"],properties:{
+        resourceType:{const:"workhub.travel_request"},resourceId:{type:"string"},category:{const:"requests"},title:{type:"string"},
+        snippet:{type:"string"},actionTarget:{type:"string"},sourceUpdatedAt:{type:"string"}}}}}}});
+export type McpToolDescriptor=ReturnType<typeof descriptor>|ReturnType<typeof proposalDescriptor>|ReturnType<typeof executeDescriptor>|ReturnType<typeof travelSearchDescriptor>;
 const exact=(raw:unknown,keys:string[]):raw is Record<string,unknown>=>!!raw&&typeof raw==="object"&&
   Object.getPrototypeOf(raw)===Object.prototype&&Reflect.ownKeys(raw).length===keys.length&&
   keys.every(key=>{const d=Object.getOwnPropertyDescriptor(raw,key);return !!d&&"value" in d;});
@@ -87,6 +97,12 @@ export function createLocalMcpToolCatalog(request:Request,env:LocalMcpEnv,
         loadEgressGrants:localApprovalEgressGrants,
       },true);
       if(approvalAllowed)tools.push(proposalDescriptor(),executeDescriptor());
+      const searchAllowed=await canDiscoverAgentAction(travelSearchScopeId,travelSearchAction,{
+        resolveActor:async()=>entry.actor,now:Date.now,
+        loadMembership:(userId,scopeId)=>findScopeMembership(env.DB,userId,scopeId),
+        loadEgressGrants:travelSearchEgressGrants,
+      });
+      if(searchAllowed)tools.push(travelSearchDescriptor());
       return {kind:"ok",tools};
     }catch{return fail("unavailable");}
   }
@@ -98,6 +114,8 @@ export function createLocalMcpToolCatalog(request:Request,env:LocalMcpEnv,
       let response:Response;
       if(name===triageAction.toolId){
         response=await executeLocalDecisionTriage(request,env,ctx,audit,args);
+      }else if(name===travelSearchAction.toolId){
+        response=await executeLocalMcpTravelSearch(request,env,ctx,audit,args);
       }else if(name===proposalDescriptor().name){
         if(!exact(args,["scopeId","resourceId","expectedTargetVersion","name","reason"])||typeof args.name!=="string")
           return fail("invalid_input");
@@ -111,7 +129,7 @@ export function createLocalMcpToolCatalog(request:Request,env:LocalMcpEnv,
           raw:{expectedRevision:args.expectedRevision}});
       }else return fail("forbidden");
       if(response.ok){
-        if(name===triageAction.toolId)return {kind:"ok",result:await response.json()};
+        if(name===triageAction.toolId||name===travelSearchAction.toolId)return {kind:"ok",result:await response.json()};
         const raw=await response.json() as Record<string,unknown>;
         if(raw.state!==(name===proposalDescriptor().name?"pending":"executed"))return fail("unavailable");
         return {kind:"ok",result:{id:raw.id,state:raw.state,revision:raw.revision,resourceId:raw.resourceId,
