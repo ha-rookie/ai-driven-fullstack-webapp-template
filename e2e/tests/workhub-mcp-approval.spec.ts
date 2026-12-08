@@ -50,7 +50,7 @@ test("#273 real Workerd MCP classification, human approval and single approved e
     expect((await reader.listTools()).tools.map(t=>t.name)).toEqual(["workhub.inquiry.classify"]);
     const invoke=async(c:Client,name:string,args:Record<string,unknown>)=>await c.callTool({name,arguments:args}) as
       {isError?:boolean;structuredContent?:Record<string,unknown>};
-    const proposal={scopeId:"workhub-company",resourceId:f.resource,expectedTargetVersion:1,name:"MCP approved",reason:"Local E2E MCP decision"};
+    const proposal={scopeId:"workhub-company",resourceId:f.resource,expectedTargetVersion:1,name:"MCP approved",reason:"Local E2E MCP decision",idempotencyKey:randomUUID()};
     const classified=await invoke(client,"workhub.inquiry.classify",{scopeId:"workhub-company",resourceId:f.resource,text:"障害 エラー 停止 接続できない"});
     expect(classified.isError).not.toBe(true);expect(classified.structuredContent?.choice).toBe("incident");
     const deny=async(c:Client,name:string,args:Record<string,unknown>)=>{
@@ -61,6 +61,11 @@ test("#273 real Workerd MCP classification, human approval and single approved e
     const p=await invoke(client,"example_resource.rename.propose",proposal);
     expect(p.isError).not.toBe(true);expect(p.structuredContent?.state).toBe("pending");
     const id=String(p.structuredContent?.id),revision=Number(p.structuredContent?.revision);
+    const replay=await invoke(client,"example_resource.rename.propose",proposal);
+    expect(replay.isError).not.toBe(true);
+    expect(replay.structuredContent).toEqual(p.structuredContent);
+    await deny(client,"example_resource.rename.propose",{...proposal,name:"changed"});
+    expect(JSON.parse(sql("SELECT count(*) AS n FROM agent_approval_proposals WHERE resource_id="+quote(f.resource)))[0].results).toEqual([{n:1}]);
     expect(id).not.toBe("undefined");expect(revision).toBeGreaterThan(0);
     await deny(client,"example_resource.rename.execute",{approvalId:id,expectedRevision:revision});
     await deny(client,"example_resource.approval",{approvalId:id,expectedRevision:revision,decision:"approve"});
