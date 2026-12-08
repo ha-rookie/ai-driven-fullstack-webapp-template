@@ -130,14 +130,18 @@ async function runLocalAgentApproval(request:Request,env:ApprovalEnv,ctx:Request
     if(list){
       const member=await findScopeMembership(db,approverId,scopeId);
       if(member?.role!=="manager")return error(rid,403,"forbidden");
-      const rows=await db.prepare("SELECT id FROM agent_approval_proposals WHERE environment=? AND approver_id=? AND scope_id=? AND state<>'initializing' ORDER BY CASE WHEN state='pending' THEN 0 ELSE 1 END,expires_at DESC,id LIMIT 25")
+      const rows=await db.prepare("SELECT id FROM agent_approval_proposals WHERE environment=? AND approver_id=? AND scope_id=? ORDER BY CASE WHEN state='pending' THEN 0 WHEN state IN ('initializing','executing','unknown') THEN 1 ELSE 2 END,expires_at DESC,id LIMIT 25")
         .bind(environment,approverId,scopeId).all<{id:string}>();
       const items=[];
       for(const row of rows.results??[]){
         const p=await store.get(environment,row.id);
         if(!p||p.approverId!==approverId||p.toolId!==action.toolId||p.action!==action.action)continue;
         const auth=await authorizeActorAction({scopeId:p.scopeId,resourceId:p.resourceId},humanDecision,deps,ctx);
-        if(auth.allowed&&auth.actor.actorType==="human"&&auth.actor.actorId===p.approverId)items.push(publicRecord(p));
+        if(auth.allowed&&auth.actor.actorType==="human"&&auth.actor.actorId===p.approverId){
+          const reconciliation=await store.inspect(environment,p.id);
+          if(reconciliation==="not_found")continue;
+          items.push({...publicRecord(p),reconciliation});
+        }
       }
       return json({items});
     }
