@@ -117,7 +117,7 @@ export function createLocalMcpToolCatalog(request:Request,env:LocalMcpEnv,
       }else if(name===travelSearchAction.toolId){
         response=await executeLocalMcpTravelSearch(request,env,ctx,audit,args);
       }else if(name===proposalDescriptor().name){
-        if(!exact(args,["scopeId","resourceId","expectedTargetVersion","name","reason"])||typeof args.name!=="string"||typeof args.idempotencyKey!=="string")
+        if(!exact(args,["scopeId","resourceId","expectedTargetVersion","name","reason","idempotencyKey"])||typeof args.name!=="string"||typeof args.idempotencyKey!=="string")
           return fail("invalid_input");
         response=await executeLocalMcpApproval(request,env,ctx,audit,{kind:"propose",idempotencyKey:args.idempotencyKey,raw:{
           scopeId:args.scopeId,resourceId:args.resourceId,expectedTargetVersion:args.expectedTargetVersion,
