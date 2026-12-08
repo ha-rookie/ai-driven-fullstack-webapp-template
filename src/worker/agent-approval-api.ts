@@ -48,7 +48,7 @@ export async function handleLocalAgentApprovalApi(request:Request,
 }
 
 type ApprovalEnv={DB:D1Database;RUNTIME_ENVIRONMENT?:string;WORKHUB_DEMO_MODE?:string};
-type AgentApprovalCommand={kind:"propose";raw:unknown}|{kind:"execute";approvalId:string;raw:unknown};
+type AgentApprovalCommand={kind:"propose";raw:unknown;idempotencyKey:string}|{kind:"execute";approvalId:string;raw:unknown};
 /** Internal MCP entrypoint: only server-selected agent commands; never human decisions. */
 export async function executeLocalMcpApproval(request:Request,env:ApprovalEnv&{WORKHUB_MCP_ENABLED?:string},
   ctx:RequestContext,audit:AuditLogger,command:AgentApprovalCommand):Promise<Response>{
@@ -145,7 +145,7 @@ async function runLocalAgentApproval(request:Request,env:ApprovalEnv,ctx:Request
     if(!body.ok)return error(rid,body.status,body.code);
     let result:AgentApprovalRecord|undefined,failed:unknown;
     try{
-      if(propose)result=await service.propose(body.value,deps,ctx);
+      if(propose)result=await service.propose(body.value,deps,ctx,command?.kind==="propose"?command.idempotencyKey:undefined);
       else{
         const v=body.value;
         if(!v||typeof v!=="object"||Array.isArray(v))return error(rid,400,"invalid_request");
