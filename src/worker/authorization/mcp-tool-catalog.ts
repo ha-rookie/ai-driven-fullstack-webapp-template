@@ -35,12 +35,12 @@ const approvalOutput=()=>({type:"object",additionalProperties:false,
   properties:{id:{type:"string",pattern:approvalIdPattern},state:{enum:["pending","executed"]},
     revision:{type:"integer",minimum:1},resourceId:{type:"string",pattern:"^agent-approval-ref-[A-Za-z0-9._:-]{1,100}$"},
     targetVersion:{type:"integer",minimum:1}}});
-const proposalDescriptor=()=>({name:"example_resource.rename.propose",version:1,risk:"write" as const,
-  description:"Request a rename for human review; never applies the rename. Do not retry an uncertain proposal.",
-  inputSchema:{type:"object",additionalProperties:false,required:["scopeId","resourceId","expectedTargetVersion","name","reason"],
+const proposalDescriptor=()=>({name:"example_resource.rename.propose",version:2,risk:"write" as const,
+  description:"Request a rename for human review; never applies the rename. Reuse the same idempotencyKey for the same pending proposal; conflicts require human reconciliation.",
+  inputSchema:{type:"object",additionalProperties:false,required:["scopeId","resourceId","expectedTargetVersion","name","reason","idempotencyKey"],
     properties:{scopeId:{type:"string",const:triageScopeId},resourceId:{type:"string",pattern:"^agent-approval-ref-[A-Za-z0-9._:-]{1,100}$"},
       expectedTargetVersion:{type:"integer",minimum:1,maximum:Number.MAX_SAFE_INTEGER},name:{type:"string",minLength:1,maxLength:120},
-      reason:{type:"string",minLength:1,maxLength:512}}},
+      reason:{type:"string",minLength:1,maxLength:512},idempotencyKey:{type:"string",pattern:"^[A-Za-z0-9._:-]{16,128}$"}}},
   outputSchema:approvalOutput()});
 const executeDescriptor=()=>({name:"example_resource.rename.execute",version:1,risk:"write" as const,
   description:"Execute only the fixed previously human-approved rename at the expected proposal revision; never approve or retry automatically.",
@@ -117,9 +117,9 @@ export function createLocalMcpToolCatalog(request:Request,env:LocalMcpEnv,
       }else if(name===travelSearchAction.toolId){
         response=await executeLocalMcpTravelSearch(request,env,ctx,audit,args);
       }else if(name===proposalDescriptor().name){
-        if(!exact(args,["scopeId","resourceId","expectedTargetVersion","name","reason"])||typeof args.name!=="string")
+        if(!exact(args,["scopeId","resourceId","expectedTargetVersion","name","reason"])||typeof args.name!=="string"||typeof args.idempotencyKey!=="string")
           return fail("invalid_input");
-        response=await executeLocalMcpApproval(request,env,ctx,audit,{kind:"propose",raw:{
+        response=await executeLocalMcpApproval(request,env,ctx,audit,{kind:"propose",idempotencyKey:args.idempotencyKey,raw:{
           scopeId:args.scopeId,resourceId:args.resourceId,expectedTargetVersion:args.expectedTargetVersion,
           paramsJson:JSON.stringify({name:args.name}),reason:args.reason}});
       }else if(name===executeDescriptor().name){
