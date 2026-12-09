@@ -130,10 +130,10 @@ const statusForWorkflowError = (code: WorkflowError["code"]): number => {
 
 const searchCursorCodec = new InMemorySearchCursorCodec();
 
-const createServices = (db: D1Database, environment: string) => {
+const createServices = (db: D1Database, environment: string, draft?: {id:string;agentId:string}) => {
   const workflowStore = new D1WorkflowStore(db);
   const delegation = new WorkhubTravelDelegation(db, environment);
-  const travelStore = new D1TravelRequestStore(db);
+  const travelStore = new D1TravelRequestStore(db,draft?.agentId);
   const masterData = new MasterDataService({
     environment,
     store: new D1MasterDataStore(db),
@@ -168,6 +168,7 @@ const createServices = (db: D1Database, environment: string) => {
     masterData,
     workflow,
     workflowState: workflowStore,
+    ...(draft ? {generateId:()=>draft.id} : {}),
   });
 
   const searchIndex = new D1SearchIndexStore(db);
@@ -257,6 +258,18 @@ const travelSearchPorts = (services: ReturnType<typeof createServices>, environm
 };
 export const createWorkhubTravelSearchPorts=(db:D1Database,environment:string)=>
   travelSearchPorts(createServices(db,environment),environment);
+
+/** Fixed Local draft creation shares the human business service and derived search projection.
+ * The caller owns the authenticated agent admission and must never expose submit here. */
+export const createWorkhubTravelDraftPorts=(db:D1Database,id:string,agentId:string)=>{
+  const services=createServices(db,"local",{id,agentId});
+  return {
+    create:(command:Parameters<typeof services.travel.createDraft>[0])=>services.travel.createDraft(command),
+    get:(principalId:string)=>services.travel.get(id,principalId),
+    offices:()=>services.travel.listDestinationOffices(),
+    refresh:()=>refreshTravelSearchIndex(id,services,"local"),
+  };
+};
 
 const createWorkhubSearch = (
   principalId: string,
