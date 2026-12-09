@@ -3,9 +3,15 @@ import {useAuth} from "../../frontend/auth";
 
 const endpoint="/api/local/agent-approvals";
 type Item={id:string;state:string;revision:number;resourceId:string;requesterId:string;agentId:string;
-  approverId:string;targetVersion:number;paramsJson:string;reason:string;expiresAt:number;decidedBy:string|null};
-const states:Record<string,string>={pending:"承認待ち",approved:"承認済み",rejected:"否決",
+  approverId:string;targetVersion:number;paramsJson:string;reason:string;expiresAt:number;decidedBy:string|null;reconciliation:string};
+const states:Record<string,string>={initializing:"初期化中",pending:"承認待ち",approved:"承認済み",rejected:"否決",
   revision_required:"修正要求",expired:"期限切れ",executing:"実行中",executed:"実行完了",unknown:"結果不明"};
+const recovery:Record<string,string>={
+  binding_interrupted:"承認手続きの初期化が未確認です。処理中または中断の可能性があります。",
+  decision_interrupted:"決裁記録と承認状態が一致していません。",
+  execution_unconfirmed:"実行結果が確定していません。",
+  workflow_mismatch:"承認手続きとの整合性を確認できません。",
+};
 function decode(value:unknown):Item[]{
   if(!value||typeof value!=="object"||!Array.isArray((value as {items?:unknown}).items))throw Error("invalid");
   const items=(value as {items:unknown[]}).items;
@@ -14,7 +20,8 @@ function decode(value:unknown):Item[]{
     if(!v||typeof v!=="object")throw Error("invalid");
     const x=v as Item;
     if(![x.id,x.state,x.resourceId,x.requesterId,x.agentId,x.approverId,x.paramsJson,x.reason].every(s=>typeof s==="string")||
-      !Object.hasOwn(states,x.state)||!Number.isSafeInteger(x.revision)||x.revision<1||
+      !Object.hasOwn(states,x.state)||
+      (x.reconciliation!=="consistent"&&!Object.hasOwn(recovery,x.reconciliation))||!Number.isSafeInteger(x.revision)||x.revision<1||
       !Number.isSafeInteger(x.targetVersion)||x.targetVersion<1||!Number.isSafeInteger(x.expiresAt)||
       (x.decidedBy!==null&&typeof x.decidedBy!=="string"))throw Error("invalid");
     return x;
@@ -72,12 +79,13 @@ export default function AgentApprovalPanel(){
       {items?.length===0&&!loading&&<p>表示できる承認はありません。</p>}
       {items?.map(item=><article key={item.id} aria-label={"AI操作 "+item.resourceId} className="workhub-notification-item">
         <h3>{item.resourceId}</h3><p>{states[item.state]}</p>
+        {item.reconciliation!=="consistent"&&<p role="alert">{recovery[item.reconciliation]} 操作を繰り返さず、対象データ・承認履歴・監査記録を担当者が照合してください。参照ID: {item.id}</p>}
         <dl><dt>申請者 / Agent / 承認者</dt><dd>{item.requesterId} / {item.agentId} / {item.approverId}</dd>
           <dt>対象版 / Proposal版</dt><dd>{item.targetVersion} / {item.revision}</dd>
           <dt>変更内容</dt><dd style={{overflowWrap:"anywhere",whiteSpace:"pre-wrap"}}>{item.paramsJson}</dd>
           <dt>理由</dt><dd style={{overflowWrap:"anywhere"}}>{item.reason}</dd>
           <dt>期限</dt><dd>{new Date(item.expiresAt).toLocaleString("ja-JP")}</dd></dl>
-        {item.state==="pending"&&item.expiresAt>Date.now()&&<div>
+        {item.state==="pending"&&item.reconciliation==="consistent"&&item.expiresAt>Date.now()&&<div>
           {(["approve","reject","revise"] as const).map(d=><button key={d} type="button" disabled={busy||loading||selection!==null}
             className="workhub-secondary-button" onClick={()=>setSelection({item,decision:d})}>
             {d==="approve"?"承認する":d==="reject"?"否決する":"修正を要求する"}</button>)}

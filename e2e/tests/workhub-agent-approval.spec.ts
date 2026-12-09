@@ -43,11 +43,20 @@ test("#279 real Workerd D1 bearer proposal, human UI decision, CAS execution and
     expect(denied.status()).toBe(409);
     expect((await api.post(endpoint+"/"+p.id+"/decide",{data:{expectedRevision:p.revision,decision:"approve"}})).status()).toBe(403);
     const rejected=await proposal("not applied");
+    const interrupted="interrupted-"+randomUUID();
+    sql("INSERT INTO agent_approval_proposals(environment,id,agent_id,instance_id,client_id,requester_id,approver_id,scope_id,resource_id,tool_id,action,policy_version,target_version,params_json,reason,expires_at,state,revision) "+
+      "SELECT environment,"+quote(interrupted)+",agent_id,instance_id,client_id,requester_id,approver_id,scope_id,resource_id,tool_id,action,policy_version,target_version,params_json,'Interrupted initialization evidence',expires_at,'initializing',1 "+
+      "FROM agent_approval_proposals WHERE environment='local' AND id="+quote(p.id));
     await login(page,"aoi");
     expect(await page.evaluate(async path=>(await fetch(path,{credentials:"same-origin"})).status,endpoint)).toBe(403);
     await page.context().clearCookies();await login(page,"ren");
     const panel=page.locator("#workhub-agent-approvals");
     await panel.getByRole("button",{name:"承認一覧を開く"}).click();
+    const recovery=panel.getByRole("article",{name:"AI操作 "+f.resource}).filter({hasText:"Interrupted initialization evidence"});
+    await expect(recovery.getByRole("alert")).toContainText("操作を繰り返さず");
+    await expect(recovery.getByRole("alert")).toContainText(interrupted);
+    await expect(recovery.getByRole("button",{name:"承認する"})).toHaveCount(0);
+    expect(JSON.parse(sql("SELECT state,revision FROM agent_approval_proposals WHERE id="+quote(interrupted)))[0].results).toEqual([{state:"initializing",revision:1}]);
     expect(await page.evaluate(async ({path,revision})=>(await fetch(path,{method:"POST",credentials:"same-origin",
       headers:{"content-type":"application/json"},body:JSON.stringify({expectedRevision:revision,decision:"approve"})})).status,
       {path:endpoint+"/"+p.id+"/decide",revision:p.revision})).toBe(403);
@@ -56,7 +65,7 @@ test("#279 real Workerd D1 bearer proposal, human UI decision, CAS execution and
     await panel.getByRole("button",{name:"決裁を確定する"}).click();
     await expect(card.getByText("否決",{exact:true})).toBeVisible();
     expect((await api.post(endpoint+"/"+rejected.id+"/execute",{data:{expectedRevision:rejected.revision+1}})).status()).toBe(409);
-    const approved=panel.getByRole("article",{name:"AI操作 "+f.resource}).filter({hasText:'"after"'});
+    const approved=panel.getByRole("article",{name:"AI操作 "+f.resource}).filter({hasText:'"after"'}).filter({hasNotText:"Interrupted initialization evidence"});
     await approved.getByRole("button",{name:"承認する"}).click();
     await panel.getByRole("button",{name:"決裁を確定する"}).click();
     await expect(approved.getByText("承認済み",{exact:true})).toBeVisible();
