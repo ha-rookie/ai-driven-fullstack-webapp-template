@@ -9,7 +9,9 @@ import type {OperationModeGuard} from "../http/operation-mode";
 
 export const travelSearchAction:ActorActionDefinition={toolId:"workhub.travel.search",action:"workhub.travel:search",mode:"read",
   userPolicy:{"workhub.travel:search":["newcomer","employee","manager","accounting","corporate","system_admin"]}};
-export const AI_CONTROL_TOOLS=["example_resource.rename","workhub.inquiry.classify","workhub.travel.search"] as const;
+export const travelDraftAction:ActorActionDefinition={toolId:"workhub.travel.createDraft",action:"workhub.travel:createDraft",mode:"write",
+  userPolicy:{"workhub.travel:createDraft":["employee"]}};
+export const AI_CONTROL_TOOLS=["example_resource.rename","workhub.inquiry.classify","workhub.travel.search","workhub.travel.createDraft"] as const;
 export type AiControlTool=typeof AI_CONTROL_TOOLS[number];
 export const AI_CONTROL_STAGES=["start","execute","provider_invoke","provider_publish","inspect","cleanup"] as const;
 export type AiControlStage=typeof AI_CONTROL_STAGES[number];
@@ -19,6 +21,7 @@ const flags=defineFeatureFlags({
   ai_tool_inquiry_classify:{defaultValue:true},
   ai_provider_local_score:{defaultValue:true},
   ai_tool_travel_search:{defaultValue:true},
+  ai_tool_travel_draft:{defaultValue:true},
 });
 type FlagKey=keyof typeof flags;
 const tools:Readonly<Record<AiControlTool,{readonly definition:ActorActionDefinition;readonly flag:FlagKey;
@@ -29,6 +32,7 @@ const tools:Readonly<Record<AiControlTool,{readonly definition:ActorActionDefini
     flag:"ai_tool_example_rename",stages:["start","execute","inspect","cleanup"],
   },
   "workhub.travel.search":{definition:travelSearchAction,flag:"ai_tool_travel_search",stages:["start"]},
+  "workhub.travel.createDraft":{definition:travelDraftAction,flag:"ai_tool_travel_draft",stages:["start"]},
   "workhub.inquiry.classify":{
     definition:{toolId:"workhub.inquiry.classify",action:"workhub.inquiry:classify",mode:"read",
       userPolicy:{"workhub.inquiry:classify":["employee"]}},
