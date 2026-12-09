@@ -28,7 +28,7 @@ function parse(raw:unknown){
   }
   if(!/^[A-Za-z0-9._:-]{1,128}$/u.test(fields.destinationOfficeItemId)||
     !/^\d{4}-\d{2}-\d{2}$/u.test(fields.startDate)||!/^\d{4}-\d{2}-\d{2}$/u.test(fields.endDate)||
-    !fields.purpose.trim()||fields.purpose.length>2000||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(fields.purpose)||
+    !fields.purpose.trim()||fields.purpose.length>2000||[...fields.purpose].some(c=>{const n=c.charCodeAt(0);return (n<32||n===127)&&![9,10,13].includes(n);})||
     !/^[A-Za-z0-9._:-]{16,128}$/u.test(fields.idempotencyKey))return null;
   return {destinationOfficeItemId:fields.destinationOfficeItemId,startDate:fields.startDate,endDate:fields.endDate,
     purpose:fields.purpose.trim(),idempotencyKey:fields.idempotencyKey};
@@ -59,7 +59,7 @@ export async function executeLocalMcpTravelDraft(request:Request,
     const control=createLocalAiBoundary(env,mode,request),target={scopeId,resourceId:scopeId};
     const deps=registeredAgentDependencies(request,registry,db,{...actorPolicy,
       loadResourceAccess:async(_actor,t)=>({scopeId,allowed:t.scopeId===scopeId&&t.resourceId===scopeId})});
-    const admission=await control.check(travelDraftAction.toolId as "workhub.travel.createDraft","start",target,deps,ctx);
+    const admission=await control.check("workhub.travel.createDraft","start",target,deps,ctx);
     if(!admission.allowed)throw new DraftDenied();
     const actor=admission.actor;
     await quota.enter(actor,scopeId);
