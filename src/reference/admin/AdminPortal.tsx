@@ -168,7 +168,8 @@ const DataCorrectionViewer = () => {
       );
 
       if (response.status === 409) {
-        setStatus("他の操作で対象状態が更新されました。最新状態を再取得しました");
+        setConfirmed(false);
+        setStatus("補正は拒否または競合しました。最新状態を確認してください");
         await loadPreview();
         return;
       }
@@ -356,7 +357,8 @@ const JobOperationsViewer = () => {
         },
       );
       if (response.status === 409) {
-        setRetryStatus("他の操作でJob状態が更新されました。最新状態を再取得しました");
+        setRetryConfirmed(false);
+        setRetryStatus("再実行は拒否または競合しました。最新状態を確認してください");
         setRetryJob(null);
         await load();
         return;
@@ -422,7 +424,7 @@ const JobOperationsViewer = () => {
           <td>{item.progress ? `${item.progress.percent}%${item.progress.code ? ` / ${item.progress.code}` : ""}` : "—"}</td>
           <td>{item.failureCode ?? "—"}</td>
           <td>{item.retry.available
-            ? <button className="admin-inline-action" type="button" onClick={() => { void prepareRetry(item); }}>再実行を確認</button>
+            ? <button className="admin-inline-action" type="button" disabled={retryRunning || uncertainJobs.has(item.jobId)} onClick={() => { void prepareRetry(item); }}>再実行を確認</button>
             : <small>不可: {item.retry.reason}</small>}</td>
         </tr>)}</tbody>
       </table>
