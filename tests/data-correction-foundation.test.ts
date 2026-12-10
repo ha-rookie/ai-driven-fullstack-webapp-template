@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { AuditEvent } from "../src/worker/audit";
 
 import {
   DataCorrectionRegistry,
@@ -59,7 +60,7 @@ test("controlled correction requires reason and confirmation through Operations 
     actorId: "operator-1",
     expectedVersion: 4,
   });
-  const events: unknown[] = [];
+  const events: AuditEvent[] = [];
   const service = new OperationsApplicationService(
     new OperationRegistry([handler]),
     { write: (event) => events.push(event) },
@@ -100,7 +101,13 @@ test("controlled correction requires reason and confirmation through Operations 
   });
   assert.equal(accepted.execution.result, "SUCCESS");
   assert.equal(accepted.verification.status, "PASSED");
-  assert.equal(events.length, 2);
+  const action = `operation.${handler.definition.id}`;
+  assert.deepEqual(events.map(({ action, outcome, requestId, reason }) => ({ action, outcome, requestId, reason })), [
+    { action, outcome: "failure", requestId: "req-1", reason: "confirmation_required" },
+    { action: `${action}.admitted`, outcome: "success", requestId: "req-2", reason: undefined },
+    { action, outcome: "success", requestId: "req-2", reason: undefined },
+  ]);
+  assert.equal(JSON.stringify(events).includes(request.reason), false);
 });
 
 test("expectedVersion mismatch fails closed before correction adapter executes", async () => {
