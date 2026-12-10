@@ -549,3 +549,26 @@ test("overview refuses to combine a job count from a different environment", asy
   await expect(card(page, "外部連携Outbox")).toHaveAttribute("data-source-state", "unknown");
   await expect(card(page, "Database Readiness").locator("strong")).toHaveText("応答あり");
 });
+
+test("#430 running Job lease finding is visible as text, not failed status or retry", async ({ page }) => {
+  await login(page);
+  await page.route("**/api/admin/jobs?**", route => route.fulfill({
+    status: 200, contentType: "application/json",
+    body: JSON.stringify({ limit: 20, items: [
+      { jobId: "lease-expired", type: "test.recovery", state: "running", attempt: 1,
+        updatedAt: "2026-10-10T00:00:00.000Z", progress: null, failureCode: null,
+        leaseObservation: "POSSIBLY_STUCK", retry: { available: false, reason: "job_not_terminal" } },
+      { jobId: "lease-unknown", type: "test.recovery", state: "running", attempt: 1,
+        updatedAt: "2026-10-10T00:00:00.000Z", progress: null, failureCode: null,
+        retry: { available: false, reason: "job_not_terminal" } },
+    ] }),
+  }));
+  await page.goto("/admin");
+  const jobs = page.locator("#admin-jobs-and-integrations");
+  const expired = jobs.getByRole("row").filter({ hasText: "lease-expired" });
+  await expect(expired.getByText("running", { exact: true })).toBeVisible();
+  await expect(expired.getByText(/POSSIBLY_STUCK：lease期限切れ/)).toBeVisible();
+  await expect(expired.getByRole("button", { name: "再実行を確認" })).toHaveCount(0);
+  const unknown = jobs.getByRole("row").filter({ hasText: "lease-unknown" });
+  await expect(unknown.getByText(/UNKNOWN：lease状態を確認できません/)).toBeVisible();
+});

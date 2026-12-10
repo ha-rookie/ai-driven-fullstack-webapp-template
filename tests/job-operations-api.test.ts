@@ -82,11 +82,11 @@ test("summary rejects arbitrary caller-defined filters and missing scope", async
 
 const configuredScope = "workhub-company";
 const fixtureTime = "2026-12-10T00:00:00.000Z";
-const scopedJobFixture = (role = "system_admin") => {
+const scopedJobFixture = (role = "system_admin", state = "failed", leaseExpiresAt: string | null = null) => {
   let jobReads = 0;
   let effects = 0;
   let auditWrites = 0;
-  const row = { job_id: "job-1", job_type: "test.recovery", state: "failed", attempt: 1,
+  const row = { job_id: "job-1", job_type: "test.recovery", state, attempt: 1, lease_expires_at: leaseExpiresAt,
     requested_at: fixtureTime, started_at: fixtureTime, updated_at: fixtureTime, completed_at: fixtureTime,
     next_attempt_at: null, progress_percent: null, progress_code: null, failure_code: "failed",
     idempotency_key: "private-key", payload_fingerprint: "private-fingerprint" };
@@ -160,5 +160,27 @@ test("#430 Job Operations rejects ambiguous scope and preserves role denial", as
     const denied = await f.call(path, method, "?scopeId=" + configuredScope, configuredScope);
     assert.equal(denied?.status, 403);
     assert.deepEqual(f.counts(), { jobReads: 0, effects: 0, auditWrites: 0 });
+  }
+});
+
+test("#430 Job lease finding preserves persisted state and never permits running retry", async () => {
+  for (const [state, expiry, observation] of [
+    ["running", "2000-01-01T00:00:00.000Z", "POSSIBLY_STUCK"],
+    ["running", "2099-01-01T00:00:00.000Z", "NO_FINDING"],
+    ["running", null, "UNKNOWN"],
+    ["running", "invalid", "UNKNOWN"],
+    ["running", "2026-01-01", "UNKNOWN"],
+    ["failed", "2000-01-01T00:00:00.000Z", "NOT_APPLICABLE"],
+  ] as const) {
+    const f = scopedJobFixture("system_admin", state, expiry);
+    const response = await f.call("", "GET", "?scopeId=" + configuredScope, configuredScope);
+    assert.equal(response?.status, 200);
+    assert.ok(response);
+    const body = await response.json() as { items: { state: string; leaseObservation: string; retry: { available: boolean } }[] };
+    assert.equal(body.items[0].state, state);
+    assert.equal(body.items[0].leaseObservation, observation);
+    assert.equal(body.items[0].retry.available, state === "failed");
+    assert.doesNotMatch(JSON.stringify(body), /lease_expires_at|leaseExpiresAt|leaseToken/);
+    assert.deepEqual(f.counts(), { jobReads: 1, effects: 0, auditWrites: 0 });
   }
 });
