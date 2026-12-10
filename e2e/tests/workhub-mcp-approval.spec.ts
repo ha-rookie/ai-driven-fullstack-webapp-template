@@ -234,6 +234,16 @@ test("#273 real Workerd MCP draft-first, same-key replay and human-only submit",
     const audit=JSON.parse(sql("SELECT record_json FROM durable_audit_events WHERE resource_id="+quote(id)+" AND action='workhub.travel.createDraft'"))[0].results;
     expect(audit.length).toBeGreaterThanOrEqual(2);
     expect(JSON.stringify(audit)).not.toContain(purpose);expect(JSON.stringify(audit)).not.toContain(input.idempotencyKey);
+    const calls=JSON.parse(sql("SELECT record_json FROM durable_audit_events WHERE actor_id="+quote(f.agent)+
+      " AND action='mcp.tool.call' AND resource_id='workhub.travel.createDraft'"))[0].results.map((r:{record_json:string})=>JSON.parse(r.record_json));
+    expect(calls.filter((r:{outcome:string})=>r.outcome==="success")).toHaveLength(2);
+    expect(calls.some((r:{aiTrace?:{errorCategory?:string}})=>r.aiTrace?.errorCategory==="conflict")).toBe(true);
+    expect(calls.every((r:{aiTrace?:{stage?:string;clientId?:string;delegatedUserId?:string}})=>
+      r.aiTrace?.stage==="tool_call"&&r.aiTrace.clientId===f.client&&r.aiTrace.delegatedUserId==="workhub-demo-aoi")).toBe(true);
+    expect(JSON.stringify(calls)).not.toContain(purpose);expect(JSON.stringify(calls)).not.toContain(input.idempotencyKey);
+    const correlations=JSON.parse(sql("SELECT count(*) AS n FROM durable_audit_events c WHERE c.actor_id="+quote(f.agent)+
+      " AND c.action='mcp.tool.call' AND c.outcome='success' AND EXISTS(SELECT 1 FROM durable_audit_events a WHERE a.request_id=c.request_id AND a.action='workhub.travel.createDraft' AND a.resource_id="+quote(id)+")"))[0].results;
+    expect(correlations).toEqual([{n:2}]);
     sql("UPDATE agent_connections SET consent_active=0 WHERE environment='local' AND id="+quote(f.connection));
     await deny(client,{...input,idempotencyKey:randomUUID()});
   }finally{
