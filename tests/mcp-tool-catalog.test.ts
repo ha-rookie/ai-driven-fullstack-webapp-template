@@ -93,6 +93,10 @@ test("#273 catalog is current grant/role scoped, immutable between reads, and do
     assert.deepEqual(await catalog.call(triageAction.toolId,input),{kind:"error",code:"unauthorized"});
     assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM usage_ledger").get()?.n,0);
     assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM agent_quota_reservations").get()?.n,0);
+    const outcomes=f.sqlite.prepare("SELECT record_json FROM durable_audit_events WHERE action='mcp.tool.call'").all().map(r=>JSON.parse(String(r.record_json)));
+    assert.equal(outcomes.length,5);
+    assert.ok(outcomes.every(r=>r.outcome==="failure"&&r.resourceId==="mcp.tool.call"));
+    assert.ok(!JSON.stringify(outcomes).includes("not-registered"));
     assert.ok(!JSON.stringify(f.events).includes(f.token));
   }finally{f.sqlite.close();}
 });
@@ -111,6 +115,10 @@ test("#273 actual shared triage call uses existing resource guard, stop, quota, 
     assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM agent_quota_reservations WHERE released=1").get()?.n,1);
     const audit=f.sqlite.prepare("SELECT record_json FROM durable_audit_events").all();
     assert.ok(audit.some(r=>String(r.record_json).includes("ai.classification.finish")));
+    const outcomes=audit.map(r=>JSON.parse(String(r.record_json))).filter(r=>r.action==="mcp.tool.call");
+    assert.deepEqual(outcomes.map(r=>r.outcome),["failure","failure","success"]);
+    assert.ok(outcomes.every(r=>r.aiTrace?.stage==="tool_call"&&r.aiTrace.clientId==="client-a"&&r.requestId===context.requestId));
+    assert.deepEqual(outcomes.map(r=>r.aiTrace.errorCategory),["invalid_input","forbidden",undefined]);
     assert.ok(!JSON.stringify([usage,audit]).includes(input.text));
     f.sqlite.exec("UPDATE operation_modes SET ai_triage_enabled=0");
     assert.deepEqual(await catalog.call(triageAction.toolId,input),{kind:"error",code:"forbidden"});
