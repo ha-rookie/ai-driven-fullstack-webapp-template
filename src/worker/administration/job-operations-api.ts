@@ -1,5 +1,5 @@
 import { isRuntimeEnvironment, type RuntimeEnvironment } from "../../shared/runtime";
-import type { AsyncJobState } from "../../shared/async-job";
+import { createScheduledJobIdentity, type AsyncJobState } from "../../shared/async-job";
 import { requireAuthenticatedUser, requireScopedAuthorization, type RolePolicy } from "../authorization";
 import { consoleAuditLogger, D1DurableAuditStore, type AuditLogger } from "../audit";
 import { apiErrorResponse, readJsonBody, requireCsrfProtection, csrfGuardFailureResponse } from "../http";
@@ -32,6 +32,17 @@ export interface JobOperationsEnvironment {
   readonly RUNTIME_ENVIRONMENT?: string;
 }
 
+/**
+ * Project-owned read adapter. The Project must attest actual schedule and
+ * execution-ledger evidence through asOf; no caller input selects a source.
+ */
+export type ScheduledOccurrenceReader = (input: {
+  readonly environment: RuntimeEnvironment;
+  readonly scopeId: string;
+  readonly asOf: string;
+  readonly limit: number;
+}) => Promise<unknown>;
+
 export interface JobOperationsApiOptions {
   readonly authorizationPolicy?: RolePolicy;
   readonly recoveryRegistry?: JobRecoveryRegistry;
@@ -42,6 +53,7 @@ export interface JobOperationsApiOptions {
    * tenant-owned resources in a multi-scope application.
    */
   readonly singleScopeSummaryId?: string;
+  readonly readScheduledOccurrences?: ScheduledOccurrenceReader;
 }
 
 interface JobRow {
@@ -113,6 +125,66 @@ const observeLease = (row: JobRow, observedAt: number): "POSSIBLY_STUCK" | "UNKN
   const expiresAt = Date.parse(row.lease_expires_at);
   if (!Number.isFinite(expiresAt) || new Date(expiresAt).toISOString() !== row.lease_expires_at) return "UNKNOWN";
   return expiresAt <= observedAt ? "POSSIBLY_STUCK" : "NO_FINDING";
+};
+
+const OCCURRENCE_LIMIT = 20;
+type OccurrenceStatus = "NO_WORK" | "MISSED" | "EXECUTION_OBSERVED" | "UNKNOWN";
+type ScheduleObservation = {
+  readonly state: "OBSERVED" | "NOT_MONITORED" | "UNKNOWN";
+  readonly items: readonly {
+    readonly occurrenceId: string;
+    readonly scheduleKey: string;
+    readonly scheduledFor: string;
+    readonly deadlineAt: string;
+    readonly status: OccurrenceStatus;
+  }[];
+};
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown> : null;
+const canonicalTime = (value: unknown): value is string =>
+  typeof value === "string" && Number.isFinite(Date.parse(value))
+  && new Date(value).toISOString() === value;
+
+const observeScheduledOccurrences = async (
+  reader: ScheduledOccurrenceReader | undefined,
+  environment: RuntimeEnvironment, scopeId: string, asOf: string,
+): Promise<ScheduleObservation> => {
+  if (!reader) return { state: "NOT_MONITORED", items: [] };
+  try {
+    const snapshot = asRecord(await reader({ environment, scopeId, asOf, limit: OCCURRENCE_LIMIT }));
+    if (!snapshot || snapshot.environment !== environment || snapshot.scopeId !== scopeId
+      || snapshot.observedAt !== asOf || !Array.isArray(snapshot.items)
+      || snapshot.items.length > OCCURRENCE_LIMIT) throw new Error("Invalid schedule evidence");
+    const ids = new Set<string>();
+    const items: ScheduleObservation["items"][number][] = [];
+    for (const raw of snapshot.items) {
+      const item = asRecord(raw);
+      if (!item || typeof item.scheduleKey !== "string" || !canonicalTime(item.scheduledFor)
+        || !canonicalTime(item.deadlineAt) || item.deadlineAt < item.scheduledFor
+        || !["NO_WORK", "NOT_STARTED_CONFIRMED", "STARTED", "UNKNOWN"].includes(String(item.result))) {
+        throw new Error("Invalid occurrence evidence");
+      }
+      const identity = createScheduledJobIdentity(item.scheduleKey, new Date(item.scheduledFor));
+      if (ids.has(identity.jobId)) throw new Error("Duplicate occurrence evidence");
+      ids.add(identity.jobId);
+      let status: OccurrenceStatus = "UNKNOWN";
+      // A positive result must be observed in this occurrence's time window.
+      // NOT_STARTED_CONFIRMED is an explicit ledger attestation, never row absence.
+      if (canonicalTime(item.resultObservedAt) && item.resultObservedAt >= item.scheduledFor
+        && item.resultObservedAt <= asOf && item.scheduledFor <= asOf) {
+        if (item.result === "NO_WORK") status = "NO_WORK";
+        else if (item.result === "STARTED") status = "EXECUTION_OBSERVED";
+        else if (item.result === "NOT_STARTED_CONFIRMED" && item.deadlineAt <= asOf
+          && item.resultObservedAt >= item.deadlineAt) status = "MISSED";
+      }
+      items.push({ occurrenceId: identity.jobId, scheduleKey: item.scheduleKey,
+        scheduledFor: identity.scheduledFor, deadlineAt: item.deadlineAt, status });
+    }
+    return { state: "OBSERVED", items };
+  } catch {
+    return { state: "UNKNOWN", items: [] };
+  }
 };
 
 const toRecoverable = (row: JobRow): RecoverableJobRecord => ({
@@ -330,7 +402,10 @@ export const handleJobOperationsApi = async (
       `).bind(...values).all<JobRow>();
 
       const observedAt = Date.now();
+      const scheduleObservation = await observeScheduledOccurrences(options.readScheduledOccurrences,
+        environment, scopeId, new Date(observedAt).toISOString());
       return json({
+        scheduleObservation,
         items: (result.results ?? []).map((row) => {
           const adapter = recoveryRegistry.get(row.job_type);
           const terminal = row.state === "failed" || row.state === "dead_letter";

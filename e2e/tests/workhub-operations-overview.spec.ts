@@ -643,3 +643,33 @@ test("#430 Job retry review fails closed and distinguishes command acceptance fr
   await expect(panel.getByText(/再実行コマンドの受付を確認しました。Jobの完了は別途/)).toBeVisible();
   expect(posts).toBe(2);
 });
+
+test("#430 scheduled occurrence text distinguishes observed no-work, missed and unavailable evidence", async ({ page }) => {
+  await login(page);
+  const at = "2026-10-10T00:00:00.000Z";
+  const row = (scheduleKey: string, status: string) => ({
+    occurrenceId: "scheduled:" + scheduleKey + ":" + at,
+    scheduleKey, scheduledFor: at, deadlineAt: "2026-10-10T00:15:00.000Z", status,
+  });
+  let evidence: unknown = { state: "OBSERVED", items: [row("daily-a", "NO_WORK"), row("daily-b", "MISSED"), row("daily-c", "UNKNOWN")] };
+  await page.route("**/api/admin/jobs?**", route => route.fulfill({
+    status: 200, contentType: "application/json",
+    body: JSON.stringify({ items: [], limit: 20, scheduleObservation: evidence }),
+  }));
+  await page.goto("/admin");
+  const panel = page.locator("#admin-jobs-and-integrations");
+  const observation = panel.getByTestId("job-schedule-observation");
+  await expect(observation.getByText("NO_WORK：処理対象なしを確認", { exact: true })).toBeVisible();
+  await expect(observation.getByText("MISSED：予定期限まで未開始を確認・要照合", { exact: true })).toBeVisible();
+  await expect(observation.getByText("UNKNOWN：予定回の結果は未確認", { exact: true })).toBeVisible();
+  await expect(observation.getByRole("button")).toHaveCount(0);
+  evidence = { state: "OBSERVED", items: [] };
+  await panel.getByRole("button", { name: "絞り込む" }).click();
+  await expect(observation.getByText(/観測対象の記録なし/)).toBeVisible();
+  evidence = { state: "NOT_MONITORED", items: [] };
+  await panel.getByRole("button", { name: "絞り込む" }).click();
+  await expect(observation.getByText(/NOT_MONITORED：予定回の正本は未接続/)).toBeVisible();
+  evidence = { state: "OBSERVED", items: [{ ...row("bad", "NO_WORK"), occurrenceId: "wrong" }] };
+  await panel.getByRole("button", { name: "絞り込む" }).click();
+  await expect(observation.getByText(/UNKNOWN：予定回の証跡を確認できません/)).toBeVisible();
+});
