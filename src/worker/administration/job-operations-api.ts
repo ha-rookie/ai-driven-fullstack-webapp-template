@@ -37,9 +37,9 @@ export interface JobOperationsApiOptions {
   readonly recoveryRegistry?: JobRecoveryRegistry;
   readonly auditLogger?: AuditLogger;
   /**
-   * Enables an environment-wide failure count ONLY for a single-scope Project.
-   * async_job_runs has no scope_id; never expose these counts as per-scope
-   * numbers in a multi-scope application.
+   * Explicit opt-in for ALL Job Operations routes in a single-scope Project.
+   * async_job_runs has no scope_id; never expose environment-wide jobs as
+   * tenant-owned resources in a multi-scope application.
    */
   readonly singleScopeSummaryId?: string;
 }
@@ -77,6 +77,16 @@ const bounded = (value: string | null, maxLength = MAX_FILTER_LENGTH): string | 
   }
   return normalized;
 };
+
+const requiredScope = (query: URLSearchParams): string => {
+  if (query.getAll("scopeId").length !== 1) throw new TypeError("scopeId required exactly once");
+  const scopeId = bounded(query.get("scopeId"));
+  if (!scopeId) throw new TypeError("scopeId required");
+  return scopeId;
+};
+
+const isConfiguredScope = (options: JobOperationsApiOptions, scopeId: string): boolean =>
+  !!options.singleScopeSummaryId && options.singleScopeSummaryId === scopeId;
 
 const stateFilter = (value: string | null): AsyncJobState | undefined => {
   if (value === null) return undefined;
@@ -216,15 +226,14 @@ export const handleJobOperationsApi = async (
         || url.searchParams.getAll("scopeId").length !== 1) {
         throw new TypeError("Invalid summary query");
       }
-      scopeId = bounded(url.searchParams.get("scopeId")) ?? "";
-      if (!scopeId) throw new TypeError("scopeId required");
+      scopeId = requiredScope(url.searchParams);
     } catch {
       return error(requestId, 400, "invalid_job_query", "Job query is invalid");
     }
 
     const auth = await authorize(request, env, requestId, policy, JOB_VIEW_ACTION, scopeId);
     if (!auth.ok) return auth.response;
-    if (!options.singleScopeSummaryId || scopeId !== options.singleScopeSummaryId) {
+    if (!isConfiguredScope(options, scopeId)) {
       return error(requestId, 404, "job_summary_unavailable", "Job summary is not available for this scope");
     }
 
@@ -265,14 +274,16 @@ export const handleJobOperationsApi = async (
 
     let scopeId: string;
     try {
-      scopeId = bounded(url.searchParams.get("scopeId")) ?? "";
-      if (!scopeId) throw new TypeError("scopeId required");
+      scopeId = requiredScope(url.searchParams);
     } catch {
       return error(requestId, 400, "invalid_job_query", "Job query is invalid");
     }
 
     const auth = await authorize(request, env, requestId, policy, JOB_VIEW_ACTION, scopeId);
     if (!auth.ok) return auth.response;
+    if (!isConfiguredScope(options, scopeId)) {
+      return error(requestId, 404, "job_operations_unavailable", "Job operations are unavailable for this scope");
+    }
 
     let state: AsyncJobState | undefined;
     let jobType: string | undefined;
@@ -345,8 +356,12 @@ export const handleJobOperationsApi = async (
   }
 
   if (!retry) return null;
-  const scopeId = bounded(url.searchParams.get("scopeId")) ?? "";
-  if (!scopeId) return error(requestId, 400, "invalid_job_query", "scopeId is required");
+  let scopeId: string;
+  try {
+    scopeId = requiredScope(url.searchParams);
+  } catch {
+    return error(requestId, 400, "invalid_job_query", "Job query is invalid");
+  }
 
   if (retry.preview) {
     if (request.method !== "GET") return error(requestId, 405, "method_not_allowed", "Method not allowed");
@@ -356,6 +371,9 @@ export const handleJobOperationsApi = async (
 
   const auth = await authorize(request, env, requestId, policy, JOB_RETRY_ACTION, scopeId);
   if (!auth.ok) return auth.response;
+  if (!isConfiguredScope(options, scopeId)) {
+    return error(requestId, 404, "job_operations_unavailable", "Job operations are unavailable for this scope");
+  }
 
   const row = await loadJob(env.DB, environment, retry.jobId);
   if (!row) return error(requestId, 404, "job_not_found", "Job was not found");
