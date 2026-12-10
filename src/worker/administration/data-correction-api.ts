@@ -6,7 +6,7 @@ import {
   idempotencyReplayResponse,
 } from "../http/idempotency";
 import { requireAuthenticatedUser, requireScopedAuthorization, type RolePolicy } from "../authorization";
-import { consoleAuditLogger, type AuditLogger } from "../audit";
+import { consoleAuditLogger, D1DurableAuditStore, type AuditLogger } from "../audit";
 import {
   apiErrorResponse,
   csrfGuardFailureResponse,
@@ -209,7 +209,7 @@ export const handleDataCorrectionApi = async (
   const csrf = await requireCsrfProtection(request);
   if (!csrf.allowed) return csrfGuardFailureResponse(csrf, requestId);
 
-  const bodyResult = await readJsonBody(request);
+  const bodyResult = await readJsonBody(request.clone());
   if (!bodyResult.ok) {
     return apiErrorResponse(
       { status: bodyResult.status, code: bodyResult.code, message: bodyResult.message },
@@ -264,6 +264,7 @@ export const handleDataCorrectionApi = async (
   const service = new OperationsApplicationService(
     new OperationRegistry([handler]),
     options.auditLogger ?? consoleAuditLogger,
+    new D1DurableAuditStore({ db: env.DB, environment }),
   );
   const operationRequest: OperationRequest = {
     definition: handler.definition,
@@ -297,7 +298,7 @@ export const handleDataCorrectionApi = async (
   const response = Response.json(
     {
       ...result,
-      correction: correctionResult ?? null,
+      correction: result.execution.result === "UNKNOWN" ? null : correctionResult ?? null,
     },
     {
       status,
@@ -305,10 +306,18 @@ export const handleDataCorrectionApi = async (
     },
   );
 
-  if (status === 200) {
-    await idempotency.completeWithResponse(idempotencyDecision.execution, response.clone());
-  } else {
-    await idempotency.fail(idempotencyDecision.execution);
+  try {
+    const transition = status === 200
+      ? (await idempotency.completeWithResponse(idempotencyDecision.execution, response.clone())).transition
+      : result.execution.result === "UNKNOWN" || result.execution.result === "PARTIAL"
+        ? await idempotency.complete(idempotencyDecision.execution)
+        : await idempotency.fail(idempotencyDecision.execution);
+    if (transition.kind !== "updated") throw new Error("idempotency transition unconfirmed");
+  } catch {
+    // A correction may already have taken effect. Never offer a new key or claim success.
+    return Response.json({ execution: { ...result.execution, result: "UNKNOWN" },
+      verification: { executionId: result.execution.executionId, status: "UNKNOWN" }, correction: null },
+      { status: 503, headers: { "cache-control": "no-store" } });
   }
   return response;
 };
