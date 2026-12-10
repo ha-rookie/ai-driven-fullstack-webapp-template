@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { handleJobOperationsApi, JobRecoveryRegistry } from "../src/worker/administration";
+import type { ScheduledOccurrenceReader } from "../src/worker/administration/job-operations-api";
 
 const dbWithoutSession = {
   prepare() {
@@ -114,11 +115,11 @@ const scopedJobFixture = (role = "system_admin", state = "failed", leaseExpiresA
   const registry = new JobRecoveryRegistry([{ jobType: "test.recovery", async recover() {
     effects++; return { result: "SUCCESS" };
   } }]);
-  const call = (path: string, method: string, query: string, scope?: string) =>
+  const call = (path: string, method: string, query: string, scope?: string, readScheduledOccurrences?: ScheduledOccurrenceReader) =>
     handleJobOperationsApi(new Request("https://example.test/api/admin/jobs" + path + query, {
       method, headers: { cookie: "app_session=test-fixture-token" },
     }), { DB: db, RUNTIME_ENVIRONMENT: "test" }, "req-job-scope",
-    { singleScopeSummaryId: scope, recoveryRegistry: registry });
+    { singleScopeSummaryId: scope, recoveryRegistry: registry, readScheduledOccurrences });
   return { call, counts: () => ({ jobReads, effects, auditWrites }) };
 };
 
@@ -183,4 +184,69 @@ test("#430 Job lease finding preserves persisted state and never permits running
     assert.doesNotMatch(JSON.stringify(body), /lease_expires_at|leaseExpiresAt|leaseToken/);
     assert.deepEqual(f.counts(), { jobReads: 1, effects: 0, auditWrites: 0 });
   }
+});
+
+test("#430 scheduled occurrences require authoritative planned time and explicit result evidence", async () => {
+  const f = scopedJobFixture();
+  const query = "?scopeId=" + configuredScope;
+  const read: ScheduledOccurrenceReader = async ({ environment, scopeId, asOf, limit }) => {
+    assert.equal(environment, "test");
+    assert.equal(scopeId, configuredScope);
+    assert.equal(limit, 20);
+    const time = (minutes: number) => new Date(Date.parse(asOf) + minutes * 60_000).toISOString();
+    const row = (scheduleKey: string, result: string, observed: string | null, scheduledFor = time(-60), deadlineAt = time(-30)) =>
+      ({ scheduleKey, result, resultObservedAt: observed, scheduledFor, deadlineAt, privatePayload: "not-public" });
+    return { environment, scopeId, observedAt: asOf, items: [
+      row("no-work", "NO_WORK", time(-40)),
+      row("missed", "NOT_STARTED_CONFIRMED", time(-10)),
+      row("before-deadline", "NOT_STARTED_CONFIRMED", time(-40)),
+      row("unknown", "UNKNOWN", null),
+      row("future", "NO_WORK", time(20), time(10), time(30)),
+      row("started", "STARTED", time(-55)),
+      row("no-proof", "NO_WORK", null),
+    ] };
+  };
+  const response = await f.call("", "GET", query, configuredScope, read);
+  assert.equal(response?.status, 200);
+  assert.ok(response);
+  const body = await response.json() as { scheduleObservation: { state: string; items: { occurrenceId: string; status: string }[] } };
+  assert.equal(body.scheduleObservation.state, "OBSERVED");
+  assert.deepEqual(body.scheduleObservation.items.map(row => row.status),
+    ["NO_WORK", "MISSED", "UNKNOWN", "UNKNOWN", "UNKNOWN", "EXECUTION_OBSERVED", "UNKNOWN"]);
+  assert.match(body.scheduleObservation.items[0]!.occurrenceId, /^scheduled:no-work:/u);
+  assert.doesNotMatch(JSON.stringify(body), /not-public|resultObservedAt|privatePayload/);
+  assert.deepEqual(f.counts(), { jobReads: 1, effects: 0, auditWrites: 0 });
+});
+
+test("#430 scheduled occurrence source fails closed, is bounded and never accessed before authorization", async () => {
+  const f = scopedJobFixture();
+  const query = "?scopeId=" + configuredScope;
+  const observation = async (read?: ScheduledOccurrenceReader) => {
+    const response = await f.call("", "GET", query, configuredScope, read);
+    assert.equal(response?.status, 200);
+    assert.ok(response);
+    return (await response.json() as { scheduleObservation: unknown }).scheduleObservation;
+  };
+  assert.deepEqual(await observation(), { state: "NOT_MONITORED", items: [] });
+  const empty: ScheduledOccurrenceReader = async ({ environment, scopeId, asOf }) =>
+    ({ environment, scopeId, observedAt: asOf, items: [] });
+  assert.deepEqual(await observation(empty), { state: "OBSERVED", items: [] });
+  for (const read of [
+    async () => { throw new Error("source unavailable"); },
+    async (input: Parameters<ScheduledOccurrenceReader>[0]) => ({ ...await empty(input) as object, scopeId: "foreign" }),
+    async (input: Parameters<ScheduledOccurrenceReader>[0]) => ({ ...await empty(input) as object, environment: "production" }),
+    async (input: Parameters<ScheduledOccurrenceReader>[0]) => ({ ...await empty(input) as object, observedAt: "2000-01-01T00:00:00.000Z" }),
+    async (input: Parameters<ScheduledOccurrenceReader>[0]) => ({ ...await empty(input) as object, items: Array(21).fill(null) }),
+    async (input: Parameters<ScheduledOccurrenceReader>[0]) => {
+      const row = { scheduleKey: "duplicate", scheduledFor: input.asOf, deadlineAt: input.asOf, result: "UNKNOWN", resultObservedAt: null };
+      return { ...await empty(input) as object, items: [row, row] };
+    },
+  ] satisfies ScheduledOccurrenceReader[]) {
+    assert.deepEqual(await observation(read), { state: "UNKNOWN", items: [] });
+  }
+  let reads = 0;
+  const read: ScheduledOccurrenceReader = async input => { reads++; return empty(input); };
+  assert.equal((await f.call("", "GET", "?scopeId=foreign", configuredScope, read))?.status, 404);
+  assert.equal((await scopedJobFixture("employee").call("", "GET", query, configuredScope, read))?.status, 403);
+  assert.equal(reads, 0);
 });

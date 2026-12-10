@@ -42,7 +42,61 @@ interface JobItem {
 interface JobResponse {
   readonly items: readonly JobItem[];
   readonly limit: number;
+  readonly scheduleObservation?: unknown;
 }
+
+type ScheduleRow = {
+  readonly occurrenceId: string;
+  readonly scheduleKey: string;
+  readonly scheduledFor: string;
+  readonly deadlineAt: string;
+  readonly status: "NO_WORK" | "MISSED" | "EXECUTION_OBSERVED" | "UNKNOWN";
+};
+const decodeScheduleObservation = (value: unknown): {
+  state: "OBSERVED" | "NOT_MONITORED" | "UNKNOWN"; items: readonly ScheduleRow[];
+} => {
+  const unknown = { state: "UNKNOWN" as const, items: [] };
+  const obj = (v: unknown): v is Record<string, unknown> =>
+    typeof v === "object" && v !== null && !Array.isArray(v);
+  const stamp = (v: unknown): v is string =>
+    typeof v === "string" && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
+  if (!obj(value) || !Array.isArray(value.items) || value.items.length > 20) return unknown;
+  if (value.state === "NOT_MONITORED" && value.items.length === 0) return { state: "NOT_MONITORED", items: [] };
+  if (value.state !== "OBSERVED") return unknown;
+  const rows: ScheduleRow[] = [];
+  const ids = new Set<string>();
+  for (const row of value.items) {
+    if (!obj(row) || typeof row.scheduleKey !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(row.scheduleKey)
+      || !stamp(row.scheduledFor) || !stamp(row.deadlineAt) || row.deadlineAt < row.scheduledFor
+      || row.occurrenceId !== `scheduled:${row.scheduleKey}:${row.scheduledFor}`
+      || typeof row.occurrenceId !== "string" || ids.has(row.occurrenceId)
+      || (row.status !== "NO_WORK" && row.status !== "MISSED" && row.status !== "EXECUTION_OBSERVED" && row.status !== "UNKNOWN")) return unknown;
+    ids.add(row.occurrenceId);
+    rows.push({ occurrenceId: row.occurrenceId, scheduleKey: row.scheduleKey,
+      scheduledFor: row.scheduledFor, deadlineAt: row.deadlineAt, status: row.status });
+  }
+  return { state: "OBSERVED", items: rows };
+};
+const scheduleLabels: Readonly<Record<ScheduleRow["status"], string>> = {
+  NO_WORK: "NO_WORK：処理対象なしを確認",
+  MISSED: "MISSED：予定期限まで未開始を確認・要照合",
+  EXECUTION_OBSERVED: "実行を観測（完了は未確認）",
+  UNKNOWN: "UNKNOWN：予定回の結果は未確認",
+};
+const ScheduledOccurrences = ({ value }: { readonly value: unknown }) => {
+  const observed = decodeScheduleObservation(value);
+  return <div className="admin-audit-state" data-testid="job-schedule-observation">
+    <h3>予定回の観測（参照専用）</h3>
+    <p>Projectの予定回・実行結果の証跡を最大20件表示します。Job一覧の絞り込みとは独立し、再実行権限は付与しません。</p>
+    {observed.state === "NOT_MONITORED" ? <p>NOT_MONITORED：予定回の正本は未接続です。</p>
+      : observed.state === "UNKNOWN" ? <p>UNKNOWN：予定回の証跡を確認できません。</p>
+        : observed.items.length === 0 ? <p>観測対象の記録なし（正常・NO_WORK・MISSEDを意味しません）。</p>
+          : <ul>{observed.items.map(row => <li key={row.occurrenceId}>
+            <strong>{row.scheduleKey}</strong> ／ 予定：{row.scheduledFor} ／ 期限：{row.deadlineAt}
+            <div>{scheduleLabels[row.status]}</div>
+          </li>)}</ul>}
+  </div>;
+};
 
 interface CorrectionProjection {
   readonly resourceType: string;
@@ -461,6 +515,7 @@ const JobOperationsViewer = () => {
     </form>
     {state.kind === "loading" && <div className="admin-audit-state" role="status">ジョブ状態を取得しています…</div>}
     {state.kind === "error" && <div className="admin-audit-state is-error" role="alert"><strong>ジョブ状態を取得できませんでした</strong><span>{state.requestId ? `Request ID: ${state.requestId}` : "再試行してください"}</span></div>}
+    {state.kind === "ready" && <ScheduledOccurrences value={state.data.scheduleObservation} />}
     {state.kind === "ready" && state.data.items.length === 0 && <div className="admin-audit-state">対象のジョブはありません</div>}
     {state.kind === "ready" && state.data.items.length > 0 && <div className="admin-audit-table-wrap">
       <table className="admin-audit-table">
