@@ -1,7 +1,7 @@
 import { isRuntimeEnvironment, type RuntimeEnvironment } from "../../shared/runtime";
 import type { AsyncJobState } from "../../shared/async-job";
 import { requireAuthenticatedUser, requireScopedAuthorization, type RolePolicy } from "../authorization";
-import { consoleAuditLogger, type AuditLogger } from "../audit";
+import { consoleAuditLogger, D1DurableAuditStore, type AuditLogger } from "../audit";
 import { apiErrorResponse, readJsonBody, requireCsrfProtection, csrfGuardFailureResponse } from "../http";
 import {
   OperationRegistry,
@@ -371,12 +371,13 @@ export const handleJobOperationsApi = async (
   const service = new OperationsApplicationService(
     new OperationRegistry([createJobRetryOperationHandler({ environment, job, adapter })]),
     options.auditLogger ?? consoleAuditLogger,
+    new D1DurableAuditStore({ db: env.DB, environment }),
   );
 
   if (retry.preview) {
     const operationRequest = retryRequest(environment, job, scopeId, requestId);
     const preview = service.preview({ allowed: true }, operationRequest);
-    return json({ preview, policyVersion: OPERATIONS_POLICY_VERSION });
+    return json({ preview, policyVersion: OPERATIONS_POLICY_VERSION, expectedUpdatedAt: job.updatedAt, expectedAttempt: job.attempt });
   }
 
   const csrf = await requireCsrfProtection(request);
@@ -398,6 +399,11 @@ export const handleJobOperationsApi = async (
     return error(requestId, 400, "invalid_retry_request", "Reason, confirmation, and preview policy version are required");
   }
 
+  // Bind the POST to the precise failure generation that the human reviewed.
+  if (body.expectedUpdatedAt !== job.updatedAt || body.expectedAttempt !== job.attempt) {
+    return error(requestId, 409, "job_retry_stale", "Job changed; review the current state before retrying");
+  }
+
   const operationRequest = retryRequest(environment, job, scopeId, requestId, reason);
   const preview = service.preview({ allowed: true }, operationRequest);
   const result = await service.execute(
@@ -411,5 +417,6 @@ export const handleJobOperationsApi = async (
       executionId: crypto.randomUUID(),
     },
   );
-  return json(result, result.execution.result === "SUCCESS" ? 200 : 409);
+  return json(result, result.execution.result === "SUCCESS" ? 200 :
+    result.execution.result === "UNKNOWN" || result.execution.result === "PARTIAL" ? 503 : 409);
 };
