@@ -30,6 +30,8 @@ export interface IdempotencyPolicy {
 
 export interface IdempotencyGuardInput {
   readonly request: Request;
+  /** Trusted server-side bytes from the bounded body reader, never a client-supplied hash. */
+  readonly bodyBytes?: Uint8Array;
   readonly actorId: string;
   readonly scopeId: string;
   readonly action: string;
@@ -124,10 +126,11 @@ const concatenate = (left: Uint8Array, right: Uint8Array): Uint8Array => {
 
 export const fingerprintIdempotentRequest = async (
   request: Request,
+  bodyBytes?: Uint8Array,
 ): Promise<string> => {
   const url = new URL(request.url);
   const contentType = request.headers.get("content-type")?.trim().toLowerCase() ?? "";
-  const body = new Uint8Array(await request.clone().arrayBuffer());
+  const body = bodyBytes ?? new Uint8Array(await request.clone().arrayBuffer());
   const prefix = new TextEncoder().encode(
     [
       request.method.toUpperCase(),
@@ -325,7 +328,7 @@ export class IdempotencyHttpGuard {
       throw new TypeError("Idempotency clock returned invalid time");
     }
 
-    const fingerprint = await fingerprintIdempotentRequest(input.request);
+    const fingerprint = await fingerprintIdempotentRequest(input.request, input.bodyBytes);
     const context: IdempotencyExecutionContext = {
       key: keyResult,
       actorId: input.actorId,
