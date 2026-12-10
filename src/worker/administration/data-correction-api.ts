@@ -209,7 +209,7 @@ export const handleDataCorrectionApi = async (
   const csrf = await requireCsrfProtection(request);
   if (!csrf.allowed) return csrfGuardFailureResponse(csrf, requestId);
 
-  const bodyResult = await readJsonBody(request.clone());
+  const bodyResult = await readJsonBody(request, { captureBytes: true });
   if (!bodyResult.ok) {
     return apiErrorResponse(
       { status: bodyResult.status, code: bodyResult.code, message: bodyResult.message },
@@ -239,8 +239,10 @@ export const handleDataCorrectionApi = async (
   }
 
   const idempotency = new IdempotencyHttpGuard(createD1IdempotencyHttpStore(env.DB));
+  if (!bodyResult.rawBytes) return error(requestId, 503, "idempotency_unavailable", "Idempotency guard is unavailable");
   const idempotencyDecision = await idempotency.begin({
     request,
+    bodyBytes: bodyResult.rawBytes,
     actorId,
     scopeId,
     action: `data_correction:${route.commandKey}`,
