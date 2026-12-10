@@ -17,11 +17,14 @@ export type JsonBodyResult =
       readonly ok: true;
       readonly value: unknown;
       readonly bytesRead: number;
+      readonly rawBytes?: Uint8Array;
     }
   | RequestBodyFailure;
 
 export interface ReadJsonBodyOptions {
   readonly maxBytes?: number;
+  /** Internal opt-in for exact-byte idempotency fingerprinting after bounded parsing. */
+  readonly captureBytes?: boolean;
 }
 
 const unsupportedMediaType = (): RequestBodyFailure => ({
@@ -139,6 +142,7 @@ export const readJsonBody = async (
       ok: true,
       value: JSON.parse(text) as unknown,
       bytesRead: bodyResult.bytes.byteLength,
+      ...(options.captureBytes ? { rawBytes: bodyResult.bytes } : {}),
     };
   } catch {
     return malformedJson();
