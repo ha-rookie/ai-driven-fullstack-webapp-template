@@ -35,3 +35,7 @@ Assignment is a **test destination**, not a declaration of completed E2E coverag
 ## #430 acceptance accounting
 
 The matrix and Golden 8 assignments are maintained here for review, but Issue #430 remains **Open, original 0/10** until the evidence is accepted under its unchanged completion gate. The scoped audit injection exercises one part of "Audit/Monitoring failure injection test"; **Monitoring** remains untested, so that original item is **not** marked complete. Do not infer that the broad cross-slice, E2E, accessibility or Recovery criteria are complete from existing isolated unit tests. No remote DB, migration, Secret, deploy or Cloudflare resource is required by this slice.
+
+## #430 actual managed operation durable boundary
+
+Job Retry and Data Correction HTTP execution now inject the existing environment-bound D1DurableAuditStore; controlled/privileged admission is awaited before handler effects, terminal audit failure is UNKNOWN. The admission record is not proof of execution. Job retry requires the reviewed updatedAt/attempt, then existing reopen CAS; Data Correction preserves the bounded request for fingerprinting and consumes the key without success replay for uncertain outcomes, retaining the existing target-version CAS. UI disables immediate uncertain re-submit and requests state/audit reconciliation. UI uncertainty is session-local, not a durable recovery gate; no new provider retry or rollback, store or migration. Real route/Local acceptance pending CI; external Provider and formal ST remain separate.
