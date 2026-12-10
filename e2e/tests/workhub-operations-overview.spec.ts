@@ -572,3 +572,74 @@ test("#430 running Job lease finding is visible as text, not failed status or re
   const unknown = jobs.getByRole("row").filter({ hasText: "lease-unknown" });
   await expect(unknown.getByText(/UNKNOWN：lease状態を確認できません/)).toBeVisible();
 });
+
+test("#430 Job retry review fails closed and distinguishes command acceptance from completion", async ({ page }) => {
+  await login(page);
+  const at = "2026-10-10T00:00:00.000Z";
+  const scope = "workhub-company";
+  const target = (id: string) => ({ resourceType: "async_job", resourceId: id, scopeId: scope });
+  const jobs = ["job-a", "job-b"].map(jobId => ({ jobId, type: "test.recovery", state: "failed",
+    attempt: 1, updatedAt: at, progress: null, failureCode: "failed",
+    retry: { available: true, reason: null } }));
+  let previewMode = "ok";
+  let outcome = "unknown";
+  let posts = 0;
+  await page.route("**/api/admin/jobs?**", route => route.fulfill({ status: 200,
+    contentType: "application/json", body: JSON.stringify({ items: jobs, limit: 20 }) }));
+  await page.route("**/api/admin/jobs/*/retry/preview?**", route => {
+    const id = new URL(route.request().url()).pathname.split("/")[4]!;
+    if (previewMode === "unavailable") return route.fulfill({ status: 503 });
+    if (previewMode === "network") return route.abort();
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+      policyVersion: "operations-policy-v1", expectedAttempt: 1, expectedUpdatedAt: at,
+      preview: { operationId: "JOB_RETRY", target: target(previewMode === "wrong" ? "other" : id),
+        risk: previewMode === "gate" ? "HUMAN_GATE" : "CONTROLLED_CHANGE",
+        policyDecision: previewMode === "gate" ? "HUMAN_GATE" : "REQUIRE_REASON" },
+    }) });
+  });
+  await page.route("**/api/admin/jobs/*/retry?**", route => {
+    posts++;
+    const id = new URL(route.request().url()).pathname.split("/")[4]!;
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+      execution: { executionId: "exec-1", operationId: "JOB_RETRY", target: target(id),
+        policyVersion: "operations-policy-v1", result: "SUCCESS" },
+      verification: { executionId: "exec-1", status: outcome === "ok" ? "PASSED" : "UNKNOWN" },
+    }) });
+  });
+  await page.goto("/admin");
+  const panel = page.locator("#admin-jobs-and-integrations");
+  const review = (id: string) => panel.getByRole("row").filter({ hasText: id })
+    .getByRole("button", { name: "再実行を確認" });
+  const submit = panel.getByRole("button", { name: "このJobを再実行" });
+  const confirm = async () => {
+    await panel.getByLabel("再実行理由").fill("確認済みの理由");
+    await panel.getByLabel("対象・環境・影響範囲を確認しました").check();
+    await expect(submit).toBeEnabled();
+  };
+  await review("job-a").click();
+  await confirm();
+  previewMode = "unavailable";
+  await review("job-b").click();
+  await expect(panel.getByText(/Retry Previewを取得できませんでした/)).toBeVisible();
+  await expect(submit).toHaveCount(0);
+  for (const mode of ["network", "wrong", "gate"]) {
+    previewMode = mode;
+    await review("job-b").click();
+    await expect(panel.getByText(/実行不可/)).toBeVisible();
+    await expect(submit).toHaveCount(0);
+  }
+  expect(posts).toBe(0);
+  previewMode = "ok";
+  await review("job-a").click();
+  await confirm();
+  await submit.click();
+  await expect(panel.getByText(/再実行結果が未確認です（UNKNOWN）/)).toBeVisible();
+  await expect(review("job-a")).toBeDisabled();
+  await expect(submit).toHaveCount(0);
+  outcome = "ok";
+  await review("job-b").click();
+  await confirm();
+  await submit.click();
+  await expect(panel.getByText(/再実行コマンドの受付を確認しました。Jobの完了は別途/)).toBeVisible();
+  expect(posts).toBe(2);
+});

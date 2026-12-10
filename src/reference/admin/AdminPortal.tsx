@@ -278,9 +278,19 @@ const JobOperationsViewer = () => {
   const [retryConfirmed, setRetryConfirmed] = useState(false);
   const [retryStatus, setRetryStatus] = useState("");
   const [retryRunning, setRetryRunning] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
   const [uncertainJobs, setUncertainJobs] = useState<ReadonlySet<string>>(new Set());
 
+  const clearReview = () => {
+    setRetryJob(null);
+    setRetryPolicyVersion("");
+    setRetryPolicyDecision("");
+    setRetryReason("");
+    setRetryConfirmed(false);
+  };
+
   const load = async () => {
+    clearReview();
     setState({ kind: "loading" });
     const params = new URLSearchParams({ scopeId: WORKHUB_SCOPE_ID, limit: "20" });
     if (jobState) params.set("state", jobState);
@@ -300,36 +310,58 @@ const JobOperationsViewer = () => {
   };
 
   const prepareRetry = async (job: JobItem) => {
-    if (retryRunning || uncertainJobs.has(job.jobId)) return;
+    if (retryRunning || previewLoading || uncertainJobs.has(job.jobId)) return;
+    clearReview();
     setRetryStatus("");
-    const response = await fetch(
-      `/api/admin/jobs/${encodeURIComponent(job.jobId)}/retry/preview?scopeId=${encodeURIComponent(WORKHUB_SCOPE_ID)}`,
-      { headers: { accept: "application/json" } },
-    );
-    if (!response.ok) {
-      setRetryStatus(`Retry Previewを取得できませんでした (HTTP ${response.status})`);
-      return;
+    setPreviewLoading(true);
+    try {
+      const response = await fetch(
+        `/api/admin/jobs/${encodeURIComponent(job.jobId)}/retry/preview?scopeId=${encodeURIComponent(WORKHUB_SCOPE_ID)}`,
+        { headers: { accept: "application/json" } },
+      );
+      if (!response.ok) {
+        setRetryStatus(`Retry Previewを取得できませんでした (HTTP ${response.status})`);
+        return;
+      }
+      const data = await response.json() as {
+        readonly policyVersion?: unknown;
+        readonly expectedUpdatedAt?: unknown;
+        readonly expectedAttempt?: unknown;
+        readonly preview?: { readonly operationId?: unknown; readonly policyDecision?: unknown;
+          readonly risk?: unknown; readonly target?: { readonly resourceType?: unknown;
+            readonly resourceId?: unknown; readonly scopeId?: unknown } };
+      } | null;
+      const plan = data?.preview;
+      if (!plan || plan.operationId !== "JOB_RETRY" || plan.target?.resourceType !== "async_job"
+        || plan.target.resourceId !== job.jobId || plan.target.scopeId !== WORKHUB_SCOPE_ID
+        || typeof data?.policyVersion !== "string" || !data.policyVersion.trim()) {
+        setRetryStatus("Retry Previewが不正または未確認です（UNKNOWN）。実行不可");
+        return;
+      }
+      if (data.expectedUpdatedAt !== job.updatedAt || data.expectedAttempt !== job.attempt) {
+        setRetryStatus("Job状態が変化しました。最新状態を再確認してください");
+        await load();
+        return;
+      }
+      if (plan.policyDecision !== "REQUIRE_REASON" || plan.risk !== "CONTROLLED_CHANGE") {
+        setRetryStatus(plan.policyDecision === "HUMAN_GATE"
+          ? "HUMAN_GATE：別途承認が必要です。実行不可"
+          : "Policyにより実行不可、または未確認です");
+        return;
+      }
+      setRetryJob(job);
+      setRetryPolicyVersion(data.policyVersion);
+      setRetryPolicyDecision("REQUIRE_REASON / CONTROLLED_CHANGE");
+    } catch {
+      setRetryStatus("Retry Previewを確認できませんでした（UNKNOWN）。実行不可");
+    } finally {
+      setPreviewLoading(false);
     }
-    const data = await response.json() as {
-      readonly policyVersion: string;
-      readonly expectedUpdatedAt: string;
-      readonly expectedAttempt: number;
-      readonly preview: { readonly policyDecision: string; readonly risk: string };
-    };
-    if (data.expectedUpdatedAt !== job.updatedAt || data.expectedAttempt !== job.attempt) {
-      setRetryStatus("Job状態が変化しました。最新状態を再確認してください");
-      await load();
-      return;
-    }
-    setRetryJob(job);
-    setRetryPolicyVersion(data.policyVersion);
-    setRetryPolicyDecision(`${data.preview.policyDecision} / ${data.preview.risk}`);
-    setRetryReason("");
-    setRetryConfirmed(false);
   };
 
   const executeRetry = async () => {
-    if (!retryJob || retryRunning || uncertainJobs.has(retryJob.jobId)) return;
+    if (!retryJob || retryRunning || previewLoading || !retryReason.trim() || !retryConfirmed
+      || !retryPolicyVersion || uncertainJobs.has(retryJob.jobId)) return;
     setRetryRunning(true);
     setRetryStatus("再実行しています…");
     try {
@@ -372,8 +404,24 @@ const JobOperationsViewer = () => {
         await load();
         return;
       }
-      setRetryStatus("再実行と検証が完了しました");
-      setRetryJob(null);
+      const result = await response.json() as {
+        readonly execution?: { readonly executionId?: unknown; readonly operationId?: unknown;
+          readonly result?: unknown; readonly policyVersion?: unknown; readonly target?: {
+            readonly resourceType?: unknown; readonly resourceId?: unknown; readonly scopeId?: unknown } };
+        readonly verification?: { readonly executionId?: unknown; readonly status?: unknown };
+      } | null;
+      const execution = result?.execution;
+      const verification = result?.verification;
+      if (execution?.operationId !== "JOB_RETRY" || execution.target?.resourceType !== "async_job"
+        || execution.target.resourceId !== retryJob.jobId || execution.target.scopeId !== WORKHUB_SCOPE_ID
+        || execution.policyVersion !== retryPolicyVersion || execution.result !== "SUCCESS"
+        || typeof execution.executionId !== "string" || !execution.executionId.trim()
+        || verification?.executionId !== execution.executionId || verification.status !== "PASSED") {
+        setUncertainJobs(previous => new Set([...previous, retryJob.jobId]));
+        setRetryStatus("再実行結果が未確認です（UNKNOWN）。再送せずJob状態と監査を照合してください");
+      } else {
+        setRetryStatus("再実行コマンドの受付を確認しました。Jobの完了は別途状態を確認してください");
+      }
       await load();
     } catch {
       setUncertainJobs(previous => new Set([...previous, retryJob.jobId]));
@@ -397,7 +445,7 @@ const JobOperationsViewer = () => {
       </div>
       <div className="admin-audit-scope"><span>Scope</span><strong>{WORKHUB_SCOPE_ID}</strong></div>
     </div>
-    <form className="admin-audit-filters" onSubmit={(event) => { event.preventDefault(); void load(); }}>
+    <form className="admin-audit-filters" onSubmit={(event) => { event.preventDefault(); if (!previewLoading && !retryRunning) void load(); }}>
       <label>Status
         <select value={jobState} onChange={(event) => setJobState(event.target.value)}>
           <option value="">すべて</option>
@@ -409,7 +457,7 @@ const JobOperationsViewer = () => {
           <option value="dead_letter">dead_letter</option>
         </select>
       </label>
-      <button type="submit" disabled={state.kind === "loading"}>絞り込む</button>
+      <button type="submit" disabled={state.kind === "loading" || previewLoading || retryRunning}>絞り込む</button>
     </form>
     {state.kind === "loading" && <div className="admin-audit-state" role="status">ジョブ状態を取得しています…</div>}
     {state.kind === "error" && <div className="admin-audit-state is-error" role="alert"><strong>ジョブ状態を取得できませんでした</strong><span>{state.requestId ? `Request ID: ${state.requestId}` : "再試行してください"}</span></div>}
@@ -430,7 +478,7 @@ const JobOperationsViewer = () => {
           <td>{item.progress ? `${item.progress.percent}%${item.progress.code ? ` / ${item.progress.code}` : ""}` : "—"}</td>
           <td>{item.failureCode ?? "—"}</td>
           <td>{item.retry.available
-            ? <button className="admin-inline-action" type="button" disabled={retryRunning || uncertainJobs.has(item.jobId)} onClick={() => { void prepareRetry(item); }}>再実行を確認</button>
+            ? <button className="admin-inline-action" type="button" disabled={retryRunning || previewLoading || uncertainJobs.has(item.jobId)} onClick={() => { void prepareRetry(item); }}>再実行を確認</button>
             : <small>不可: {item.retry.reason}</small>}</td>
         </tr>)}</tbody>
       </table>
@@ -442,8 +490,8 @@ const JobOperationsViewer = () => {
       </label>
       <label className="admin-confirm"><input type="checkbox" checked={retryConfirmed} onChange={(event) => setRetryConfirmed(event.target.checked)} />対象・環境・影響範囲を確認しました</label>
       <div className="admin-retry-actions">
-        <button type="button" onClick={() => setRetryJob(null)}>キャンセル</button>
-        <button type="submit" disabled={retryRunning || !retryReason.trim() || !retryConfirmed}>このJobを再実行</button>
+        <button type="button" disabled={retryRunning} onClick={clearReview}>キャンセル</button>
+        <button type="submit" disabled={retryRunning || previewLoading || !retryReason.trim() || !retryConfirmed}>このJobを再実行</button>
       </div>
     </form>}
     {retryStatus && <div className="admin-audit-state" role="status">{retryStatus}</div>}
