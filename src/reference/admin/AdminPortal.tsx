@@ -106,6 +106,8 @@ const DataCorrectionViewer = () => {
   const [status, setStatus] = useState("");
   const [loading, setLoading] = useState(true);
   const [lastResult, setLastResult] = useState<CorrectionExecuteResponse | null>(null);
+  const [correctionUncertain, setCorrectionUncertain] = useState(false);
+  const [correctionRunning, setCorrectionRunning] = useState(false);
 
   const loadPreview = async () => {
     setLoading(true);
@@ -132,7 +134,8 @@ const DataCorrectionViewer = () => {
   };
 
   const executeCorrection = async () => {
-    if (!preview) return;
+    if (!preview || correctionUncertain || correctionRunning) return;
+    setCorrectionRunning(true);
     setStatus("補正を実行しています…");
     try {
       const csrfResponse = await fetch("/api/auth/csrf", { headers: { accept: "application/json" } });
@@ -165,23 +168,31 @@ const DataCorrectionViewer = () => {
       );
 
       if (response.status === 409) {
-        setStatus("他の操作で対象状態が更新されました。最新状態を再取得しました");
+        setConfirmed(false);
+        setStatus("補正は拒否または競合しました。最新状態を確認してください");
         await loadPreview();
         return;
       }
       if (!response.ok) {
-        setStatus(`補正を実行できませんでした (HTTP ${response.status})`);
+        setCorrectionUncertain(true);
+        setConfirmed(false);
+        setStatus("補正結果が未確認です（UNKNOWN）。再送せず対象状態と監査を照合してください");
         return;
       }
 
       const result = await response.json() as CorrectionExecuteResponse;
       setLastResult(result);
-      setStatus("補正と検証が完了しました");
+      setStatus(result.verification.status === "PASSED" ? "補正と検証が完了しました" : "補正結果の検証が未完了です。対象状態と監査を照合してください");
+      if (result.verification.status !== "PASSED") setCorrectionUncertain(true);
       setReason("");
       setConfirmed(false);
       await loadPreview();
     } catch {
-      setStatus("補正処理で通信エラーが発生しました");
+      setCorrectionUncertain(true);
+      setConfirmed(false);
+      setStatus("補正結果が未確認です（UNKNOWN）。再送せず対象状態と監査を照合してください");
+    } finally {
+      setCorrectionRunning(false);
     }
   };
 
@@ -191,7 +202,7 @@ const DataCorrectionViewer = () => {
   const currentProjection = lastResult?.correction?.after ?? before;
   const currentState = currentProjection?.state;
   const deleted = currentState?.deleted;
-  const previewAvailable = preview?.correctionPreview.available === true && !lastResult?.correction?.after;
+  const previewAvailable = preview?.correctionPreview.available === true && !lastResult?.correction?.after && !correctionUncertain && !correctionRunning;
 
   return <section className="admin-audit-panel" id="admin-business-operations" aria-labelledby="admin-correction-title">
     <div className="admin-audit-heading">
@@ -265,6 +276,8 @@ const JobOperationsViewer = () => {
   const [retryReason, setRetryReason] = useState("");
   const [retryConfirmed, setRetryConfirmed] = useState(false);
   const [retryStatus, setRetryStatus] = useState("");
+  const [retryRunning, setRetryRunning] = useState(false);
+  const [uncertainJobs, setUncertainJobs] = useState<ReadonlySet<string>>(new Set());
 
   const load = async () => {
     setState({ kind: "loading" });
@@ -286,6 +299,7 @@ const JobOperationsViewer = () => {
   };
 
   const prepareRetry = async (job: JobItem) => {
+    if (retryRunning || uncertainJobs.has(job.jobId)) return;
     setRetryStatus("");
     const response = await fetch(
       `/api/admin/jobs/${encodeURIComponent(job.jobId)}/retry/preview?scopeId=${encodeURIComponent(WORKHUB_SCOPE_ID)}`,
@@ -297,8 +311,15 @@ const JobOperationsViewer = () => {
     }
     const data = await response.json() as {
       readonly policyVersion: string;
+      readonly expectedUpdatedAt: string;
+      readonly expectedAttempt: number;
       readonly preview: { readonly policyDecision: string; readonly risk: string };
     };
+    if (data.expectedUpdatedAt !== job.updatedAt || data.expectedAttempt !== job.attempt) {
+      setRetryStatus("Job状態が変化しました。最新状態を再確認してください");
+      await load();
+      return;
+    }
     setRetryJob(job);
     setRetryPolicyVersion(data.policyVersion);
     setRetryPolicyDecision(`${data.preview.policyDecision} / ${data.preview.risk}`);
@@ -307,7 +328,8 @@ const JobOperationsViewer = () => {
   };
 
   const executeRetry = async () => {
-    if (!retryJob) return;
+    if (!retryJob || retryRunning || uncertainJobs.has(retryJob.jobId)) return;
+    setRetryRunning(true);
     setRetryStatus("再実行しています…");
     try {
       const csrfResponse = await fetch("/api/auth/csrf", { headers: { accept: "application/json" } });
@@ -329,24 +351,37 @@ const JobOperationsViewer = () => {
             reason: retryReason,
             confirmed: retryConfirmed,
             previewPolicyVersion: retryPolicyVersion,
+            expectedUpdatedAt: retryJob.updatedAt,
+            expectedAttempt: retryJob.attempt,
           }),
         },
       );
       if (response.status === 409) {
-        setRetryStatus("他の操作でJob状態が更新されました。最新状態を再取得しました");
+        setRetryConfirmed(false);
+        setRetryStatus("再実行は拒否または競合しました。最新状態を確認してください");
         setRetryJob(null);
         await load();
         return;
       }
       if (!response.ok) {
-        setRetryStatus(`再実行できませんでした (HTTP ${response.status})`);
+        setUncertainJobs(previous => new Set([...previous, retryJob.jobId]));
+        setRetryConfirmed(false);
+        setRetryJob(null);
+        setRetryStatus("再実行結果が未確認です（UNKNOWN/PARTIAL）。再送せずJob状態と監査を照合してください");
+        await load();
         return;
       }
       setRetryStatus("再実行と検証が完了しました");
       setRetryJob(null);
       await load();
     } catch {
-      setRetryStatus("再実行処理で通信エラーが発生しました");
+      setUncertainJobs(previous => new Set([...previous, retryJob.jobId]));
+      setRetryConfirmed(false);
+      setRetryJob(null);
+      setRetryStatus("再実行結果が未確認です（UNKNOWN）。再送せずJob状態と監査を照合してください");
+      await load();
+    } finally {
+      setRetryRunning(false);
     }
   };
 
@@ -389,7 +424,7 @@ const JobOperationsViewer = () => {
           <td>{item.progress ? `${item.progress.percent}%${item.progress.code ? ` / ${item.progress.code}` : ""}` : "—"}</td>
           <td>{item.failureCode ?? "—"}</td>
           <td>{item.retry.available
-            ? <button className="admin-inline-action" type="button" onClick={() => { void prepareRetry(item); }}>再実行を確認</button>
+            ? <button className="admin-inline-action" type="button" disabled={retryRunning || uncertainJobs.has(item.jobId)} onClick={() => { void prepareRetry(item); }}>再実行を確認</button>
             : <small>不可: {item.retry.reason}</small>}</td>
         </tr>)}</tbody>
       </table>
@@ -402,7 +437,7 @@ const JobOperationsViewer = () => {
       <label className="admin-confirm"><input type="checkbox" checked={retryConfirmed} onChange={(event) => setRetryConfirmed(event.target.checked)} />対象・環境・影響範囲を確認しました</label>
       <div className="admin-retry-actions">
         <button type="button" onClick={() => setRetryJob(null)}>キャンセル</button>
-        <button type="submit" disabled={!retryReason.trim() || !retryConfirmed}>このJobを再実行</button>
+        <button type="submit" disabled={retryRunning || !retryReason.trim() || !retryConfirmed}>このJobを再実行</button>
       </div>
     </form>}
     {retryStatus && <div className="admin-audit-state" role="status">{retryStatus}</div>}

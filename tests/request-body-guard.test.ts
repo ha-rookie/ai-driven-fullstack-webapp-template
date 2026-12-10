@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   DEFAULT_JSON_BODY_LIMIT_BYTES,
   readJsonBody,
+  fingerprintIdempotentRequest,
 } from "../src/worker/http";
 
 const request = (
@@ -107,4 +108,17 @@ test("invalid configured maxBytes fails as a programming error", async () => {
     () => readJsonBody(request("{}"), { maxBytes: 0 }),
     /request_body_guard_invalid_max_bytes/,
   );
+});
+
+ test("#430 bounded parsed bytes preserve the exact request fingerprint without rereading the stream", async () => {
+  const original = request(' { "value": 1 } ');
+  const expected = await fingerprintIdempotentRequest(original);
+  const parsed = await readJsonBody(original, { captureBytes: true });
+  assert.ok(parsed.ok && parsed.rawBytes);
+  assert.equal(original.bodyUsed, true);
+  assert.equal(await fingerprintIdempotentRequest(original, parsed.rawBytes), expected);
+  assert.notEqual(await fingerprintIdempotentRequest(request('{"value":1}')), expected);
+  const ordinary = await readJsonBody(request("{}"));
+  assert.ok(ordinary.ok);
+  assert.equal(ordinary.rawBytes, undefined);
 });

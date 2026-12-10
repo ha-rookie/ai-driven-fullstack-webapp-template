@@ -1,9 +1,8 @@
-import type { AuditLogger, RequestContext } from "../audit";
+import type { AuditLogger, DurableAuditSink, RequestContext } from "../audit";
 import {
   createOperationExecution,
   guardOperationExecution,
-  writeOperationAdmissionAudit,
-  writeOperationAudit,
+  createOperationAuditEvent,
   type OperationSafeguardEvidence,
 } from "./execution-guard";
 import { decideOperationPolicy, OPERATIONS_POLICY_VERSION } from "./policy";
@@ -83,6 +82,7 @@ export class OperationsApplicationService {
   constructor(
     private readonly registry: OperationRegistry,
     private readonly auditLogger: AuditLogger,
+    private readonly durableAudit?: DurableAuditSink,
   ) {}
 
   preview(
@@ -120,7 +120,7 @@ export class OperationsApplicationService {
         preview,
         result: "CONFLICT",
       });
-      writeOperationAudit(this.auditLogger, auditMetadata, "failure", "preview_request_mismatch");
+      try { await this.recordAudit(createOperationAuditEvent(auditMetadata, "failure", "preview_request_mismatch")); } catch { /* no effect */ }
       return { execution, verification: this.notApplicable(execution.executionId) };
     }
 
@@ -138,15 +138,16 @@ export class OperationsApplicationService {
         preview,
         result: "REJECTED",
       });
-      writeOperationAudit(this.auditLogger, auditMetadata, "failure", guard.reason);
+      try { await this.recordAudit(createOperationAuditEvent(auditMetadata, "failure", guard.reason)); } catch { /* no effect */ }
       return { execution, verification: this.notApplicable(execution.executionId) };
     }
 
     // Privileged operations must not execute when even the admission audit is unavailable.
     // A successful admission record does not assert that the operation itself succeeded.
-    if (preview.risk === "PRIVILEGED") {
+    if (preview.risk === "PRIVILEGED" || preview.risk === "CONTROLLED_CHANGE") {
       try {
-        writeOperationAdmissionAudit(this.auditLogger, auditMetadata);
+        await this.recordAudit({ ...createOperationAuditEvent(auditMetadata, "success"),
+          action: `operation.${auditMetadata.operationId}.admitted` });
       } catch {
         const execution = createOperationExecution({
           executionId: context.executionId,
@@ -187,12 +188,11 @@ export class OperationsApplicationService {
     }
 
     try {
-      writeOperationAudit(
-        this.auditLogger,
+      await this.recordAudit(createOperationAuditEvent(
         auditMetadata,
         result === "SUCCESS" ? "success" : "failure",
         result === "SUCCESS" ? undefined : `execution_${result.toLowerCase()}`,
-      );
+      ));
     } catch {
       // Side effects may already have happened. UNKNOWN requires reconciliation;
       // do not return a retryable failure or incorrectly claim rejection.
@@ -207,6 +207,11 @@ export class OperationsApplicationService {
       };
     }
     return { execution, verification };
+  }
+
+  private async recordAudit(event: Parameters<AuditLogger["write"]>[0]): Promise<void> {
+    if (this.durableAudit) await this.durableAudit.append(event);
+    this.auditLogger.write(event);
   }
 
   private notApplicable(executionId: string): OperationVerification {

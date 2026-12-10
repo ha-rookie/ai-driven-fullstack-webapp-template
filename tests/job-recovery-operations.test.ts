@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { AuditEvent } from "../src/worker/audit";
 
 import {
   JOB_RETRY_OPERATION,
@@ -51,7 +52,7 @@ test("JOB_RETRY uses Operations Core reason and confirmation safeguards", async 
     job,
     adapter,
   });
-  const events: unknown[] = [];
+  const events: AuditEvent[] = [];
   const service = new OperationsApplicationService(
     new OperationRegistry([handler]),
     { write: (event) => events.push(event) },
@@ -89,7 +90,13 @@ test("JOB_RETRY uses Operations Core reason and confirmation safeguards", async 
   assert.equal(accepted.execution.result, "SUCCESS");
   assert.equal(accepted.verification.status, "PASSED");
   assert.equal(recovered, 1);
-  assert.equal(events.length, 2);
+  const action = `operation.${handler.definition.id}`;
+  assert.deepEqual(events.map(({ action, outcome, requestId, reason }) => ({ action, outcome, requestId, reason })), [
+    { action, outcome: "failure", requestId: "req-1", reason: "confirmation_required" },
+    { action: `${action}.admitted`, outcome: "success", requestId: "req-2", reason: undefined },
+    { action, outcome: "success", requestId: "req-2", reason: undefined },
+  ]);
+  assert.equal(JSON.stringify(events).includes(request.reason), false);
 });
 
 test("Production JOB_RETRY remains Human Gate and cannot execute directly", async () => {
