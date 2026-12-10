@@ -49,16 +49,22 @@ const mapRow = (row: TravelRequestRow): TravelRequestRecord => ({
 });
 
 export class D1TravelRequestStore implements TravelRequestStore {
-  constructor(private readonly db: D1Database) {}
+  constructor(private readonly db: D1Database, private readonly localDraftAgentId?: string) {}
 
   async create(record: TravelRequestRecord): Promise<boolean> {
+    if (this.localDraftAgentId !== undefined && (record.environment !== "local" || record.status !== "draft" || record.version !== 1)) return false;
+    const fence = this.localDraftAgentId === undefined ? "" : `
+      WHERE EXISTS(SELECT 1 FROM operation_modes WHERE environment='local' AND mode='normal' AND ai_global_enabled=1)
+        AND EXISTS(SELECT 1 FROM agent_identities WHERE environment='local' AND id=? AND status='active')
+        AND EXISTS(SELECT 1 FROM users u JOIN scope_memberships m ON m.user_id=u.id
+          WHERE u.id=? AND u.status='active' AND m.scope_id='workhub-company' AND m.role='employee')`;
     try {
       const result = await this.db.prepare(`
         INSERT INTO reference_travel_requests (
           id, environment, requester_id, destination_office_item_id,
           destination_office_revision_id, start_date, end_date, purpose, status,
           submission_key, workflow_instance_id, submitted_at, version, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${fence}
       `).bind(
         record.id,
         record.environment,
@@ -75,6 +81,7 @@ export class D1TravelRequestStore implements TravelRequestStore {
         record.version,
         record.createdAt,
         record.updatedAt,
+        ...(this.localDraftAgentId === undefined ? [] : [this.localDraftAgentId, record.requesterId]),
       ).run();
       return changesOf(result) === 1;
     } catch (error) {

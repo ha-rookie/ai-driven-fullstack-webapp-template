@@ -7,8 +7,10 @@ import {executeLocalDecisionTriage,triageAction,triageEgressGrants,triageScopeId
   type LocalDecisionTriageEnv} from "../decision-triage-api";
 import {isWorkhubDemoEnabled} from "../workhub-login";
 import {executeLocalMcpApproval,localApprovalAction,localApprovalEgressGrants} from "../agent-approval-api";
-import {travelSearchAction} from "./ai-operation-control";
+import {travelSearchAction,travelDraftAction} from "./ai-operation-control";
 import {executeLocalMcpTravelSearch,travelSearchEgressGrants,travelSearchScopeId} from "./mcp-travel-search";
+
+import {executeLocalMcpTravelDraft,travelDraftEgressGrants} from "./mcp-travel-draft";
 
 export interface LocalMcpEnv extends LocalDecisionTriageEnv {WORKHUB_MCP_ENABLED?:string}
 type ErrorCode="disabled"|"unauthorized"|"forbidden"|"invalid_input"|"rate_limited"|"usage_unconfirmed"|"conflict"|"unavailable";
@@ -55,7 +57,15 @@ const travelSearchDescriptor=()=>({name:travelSearchAction.toolId,version:1,risk
       required:["resourceType","resourceId","category","title"],properties:{
         resourceType:{const:"workhub.travel_request"},resourceId:{type:"string"},category:{const:"requests"},title:{type:"string"},
         snippet:{type:"string"},actionTarget:{type:"string"},sourceUpdatedAt:{type:"string"}}}}}}});
-export type McpToolDescriptor=ReturnType<typeof descriptor>|ReturnType<typeof proposalDescriptor>|ReturnType<typeof executeDescriptor>|ReturnType<typeof travelSearchDescriptor>;
+const travelDraftDescriptor=()=>({name:travelDraftAction.toolId,version:1,risk:"write" as const,
+  description:"Create an employee-owned Local travel draft only. Human must review and submit through Web; never starts workflow or approves. Reuse same idempotencyKey for identical unchanged draft.",
+  inputSchema:{type:"object",additionalProperties:false,required:["destinationOfficeItemId","startDate","endDate","purpose","idempotencyKey"],
+    properties:{destinationOfficeItemId:{type:"string",minLength:1,maxLength:128},startDate:{type:"string",pattern:"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+      endDate:{type:"string",pattern:"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},purpose:{type:"string",minLength:1,maxLength:2000},
+      idempotencyKey:{type:"string",pattern:"^[A-Za-z0-9._:-]{16,128}$"}}},
+  outputSchema:{type:"object",additionalProperties:false,required:["id","state","version","humanReviewRequired"],
+    properties:{id:{type:"string"},state:{const:"draft"},version:{const:1},humanReviewRequired:{const:true}}}});
+export type McpToolDescriptor=ReturnType<typeof descriptor>|ReturnType<typeof proposalDescriptor>|ReturnType<typeof executeDescriptor>|ReturnType<typeof travelSearchDescriptor>|ReturnType<typeof travelDraftDescriptor>;
 const exact=(raw:unknown,keys:string[]):raw is Record<string,unknown>=>!!raw&&typeof raw==="object"&&
   Object.getPrototypeOf(raw)===Object.prototype&&Reflect.ownKeys(raw).length===keys.length&&
   keys.every(key=>{const d=Object.getOwnPropertyDescriptor(raw,key);return !!d&&"value" in d;});
@@ -103,6 +113,12 @@ export function createLocalMcpToolCatalog(request:Request,env:LocalMcpEnv,
         loadEgressGrants:travelSearchEgressGrants,
       });
       if(searchAllowed)tools.push(travelSearchDescriptor());
+      const draftAllowed=await canDiscoverAgentAction(travelSearchScopeId,travelDraftAction,{
+        resolveActor:async()=>entry.actor,now:Date.now,
+        loadMembership:(userId,scopeId)=>findScopeMembership(env.DB,userId,scopeId),
+        loadEgressGrants:travelDraftEgressGrants,
+      },true);
+      if(draftAllowed)tools.push(travelDraftDescriptor());
       return {kind:"ok",tools};
     }catch{return fail("unavailable");}
   }
@@ -116,6 +132,8 @@ export function createLocalMcpToolCatalog(request:Request,env:LocalMcpEnv,
         response=await executeLocalDecisionTriage(request,env,ctx,audit,args);
       }else if(name===travelSearchAction.toolId){
         response=await executeLocalMcpTravelSearch(request,env,ctx,audit,args);
+      }else if(name===travelDraftAction.toolId){
+        response=await executeLocalMcpTravelDraft(request,env,ctx,audit,args);
       }else if(name===proposalDescriptor().name){
         if(!exact(args,["scopeId","resourceId","expectedTargetVersion","name","reason","idempotencyKey"])||typeof args.name!=="string"||typeof args.idempotencyKey!=="string")
           return fail("invalid_input");
@@ -129,7 +147,7 @@ export function createLocalMcpToolCatalog(request:Request,env:LocalMcpEnv,
           raw:{expectedRevision:args.expectedRevision}});
       }else return fail("forbidden");
       if(response.ok){
-        if(name===triageAction.toolId||name===travelSearchAction.toolId)return {kind:"ok",result:await response.json()};
+        if(name===triageAction.toolId||name===travelSearchAction.toolId||name===travelDraftAction.toolId)return {kind:"ok",result:await response.json()};
         const raw=await response.json() as Record<string,unknown>;
         if(raw.state!==(name===proposalDescriptor().name?"pending":"executed"))return fail("unavailable");
         return {kind:"ok",result:{id:raw.id,state:raw.state,revision:raw.revision,resourceId:raw.resourceId,
