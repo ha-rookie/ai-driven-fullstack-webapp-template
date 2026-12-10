@@ -56,6 +56,7 @@ interface JobRow {
   readonly updated_at: string;
   readonly completed_at: string | null;
   readonly next_attempt_at: string | null;
+  readonly lease_expires_at: string | null;
   readonly progress_percent: number | null;
   readonly progress_code: string | null;
   readonly failure_code: string | null;
@@ -103,6 +104,15 @@ const limit = (value: string | null): number => {
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_LIMIT) throw new TypeError("invalid limit");
   return parsed;
+};
+
+// An observation, never a persisted Job state or authority to retry.
+const observeLease = (row: JobRow, observedAt: number): "POSSIBLY_STUCK" | "UNKNOWN" | "NO_FINDING" | "NOT_APPLICABLE" => {
+  if (row.state !== "running") return "NOT_APPLICABLE";
+  if (typeof row.lease_expires_at !== "string") return "UNKNOWN";
+  const expiresAt = Date.parse(row.lease_expires_at);
+  if (!Number.isFinite(expiresAt) || new Date(expiresAt).toISOString() !== row.lease_expires_at) return "UNKNOWN";
+  return expiresAt <= observedAt ? "POSSIBLY_STUCK" : "NO_FINDING";
 };
 
 const toRecoverable = (row: JobRow): RecoverableJobRecord => ({
@@ -312,13 +322,14 @@ export const handleJobOperationsApi = async (
       const result = await env.DB.prepare(`
         SELECT
           job_id, job_type, idempotency_key, payload_fingerprint, state, attempt, requested_at, started_at, updated_at,
-          completed_at, next_attempt_at, progress_percent, progress_code, failure_code
+          completed_at, next_attempt_at, lease_expires_at, progress_percent, progress_code, failure_code
         FROM async_job_runs
         WHERE ${where.join(" AND ")}
         ORDER BY updated_at DESC, job_id DESC
         LIMIT ?
       `).bind(...values).all<JobRow>();
 
+      const observedAt = Date.now();
       return json({
         items: (result.results ?? []).map((row) => {
           const adapter = recoveryRegistry.get(row.job_type);
@@ -327,6 +338,7 @@ export const handleJobOperationsApi = async (
             jobId: row.job_id,
             type: row.job_type,
             state: row.state,
+            leaseObservation: observeLease(row, observedAt),
             attempt: row.attempt,
             requestedAt: row.requested_at,
             startedAt: row.started_at,

@@ -31,6 +31,7 @@ interface JobItem {
   readonly jobId: string;
   readonly type: string;
   readonly state: string;
+  readonly leaseObservation?: "POSSIBLY_STUCK" | "UNKNOWN" | "NO_FINDING" | "NOT_APPLICABLE";
   readonly attempt: number;
   readonly updatedAt: string;
   readonly progress: { readonly percent: number; readonly code: string | null } | null;
@@ -418,7 +419,12 @@ const JobOperationsViewer = () => {
         <thead><tr><th>更新時刻</th><th>Status</th><th>Job</th><th>Attempt</th><th>Progress</th><th>Failure</th><th>Recovery</th></tr></thead>
         <tbody>{state.data.items.map((item) => <tr key={item.jobId}>
           <td>{new Date(item.updatedAt).toLocaleString("ja-JP")}</td>
-          <td><strong>{item.state}</strong></td>
+          <td><strong>{item.state}</strong>
+            {item.state === "running" && <small>{item.leaseObservation === "POSSIBLY_STUCK"
+              ? "POSSIBLY_STUCK：lease期限切れ・要照合（失敗確定ではありません）"
+              : item.leaseObservation === "NO_FINDING"
+                ? "lease期限内（正常性の保証ではありません）"
+                : "UNKNOWN：lease状態を確認できません"}</small>}</td>
           <td><strong>{item.type}</strong><small>{item.jobId}</small></td>
           <td>{item.attempt}</td>
           <td>{item.progress ? `${item.progress.percent}%${item.progress.code ? ` / ${item.progress.code}` : ""}` : "—"}</td>
