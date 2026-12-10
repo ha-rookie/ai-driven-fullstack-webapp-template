@@ -2,7 +2,9 @@ import {canDiscoverAgentAction} from "./actor-guard";
 import {D1AgentRegistry,isCurrentAgent} from "./actor-registry";
 import {findScopeMembership} from "./membership";
 import {writeAuditSafely} from "../audit/audit-logger";
-import type {AuditLogger,RequestContext} from "../audit/types";
+import {D1DurableAuditStore} from "../audit/durable-audit-store";
+import {isAiAuditErrorCategory} from "../audit/ai-trace";
+import type {AuditActorIdentity,AuditEvent,AuditLogger,RequestContext} from "../audit/types";
 import {executeLocalDecisionTriage,triageAction,triageEgressGrants,triageScopeId,
   type LocalDecisionTriageEnv} from "../decision-triage-api";
 import {isWorkhubDemoEnabled} from "../workhub-login";
@@ -71,6 +73,8 @@ const exact=(raw:unknown,keys:string[]):raw is Record<string,unknown>=>!!raw&&ty
   keys.every(key=>{const d=Object.getOwnPropertyDescriptor(raw,key);return !!d&&"value" in d;});
 type ListResult={kind:"ok";tools:readonly McpToolDescriptor[]}|Failure;
 type CallResult={kind:"ok";result:unknown}|Failure;
+type AgentIdentity=Extract<AuditActorIdentity,{actorType:"agent"}>;
+type AuthorizedList={kind:"ok";tools:readonly McpToolDescriptor[];actor:AgentIdentity}|Failure;
 
 /** Server-only reference adapter. The optional HTTP SDK owns framing and schema validation.
  * Neither metadata discovery nor an earlier successful call grants execution. */
@@ -89,7 +93,7 @@ export function createLocalMcpToolCatalog(request:Request,env:LocalMcpEnv,
   }
   const denied=()=>writeAuditSafely(audit,{...ctx,category:"authorization",action:"actor.authorize",
     outcome:"failure",reason:"mcp_tool_denied"});
-  async function list():Promise<ListResult>{
+  async function inspectCatalog():Promise<AuthorizedList>{
     const rejection=admission();if(rejection)return rejection;
     try{
       const registry=new D1AgentRegistry(env.DB,"local");
@@ -119,13 +123,15 @@ export function createLocalMcpToolCatalog(request:Request,env:LocalMcpEnv,
         loadEgressGrants:travelDraftEgressGrants,
       },true);
       if(draftAllowed)tools.push(travelDraftDescriptor());
-      return {kind:"ok",tools};
+      return {kind:"ok",tools,actor:{actorType:"agent",actorId:entry.actor.agentId,agentInstanceId:entry.actor.instanceId,
+        clientId:entry.actor.clientId,delegatedUserId:entry.actor.delegatedUserId}};
     }catch{return fail("unavailable");}
   }
-  async function call(name:unknown,args:unknown):Promise<CallResult>{
-    const available=await list();
-    if(available.kind==="error")return available;
-    if(!available.tools.some(tool=>tool.name===name)){denied();return fail("forbidden");}
+  async function list():Promise<ListResult>{
+    const result=await inspectCatalog();
+    return result.kind==="error"?result:{kind:"ok",tools:result.tools};
+  }
+  async function invoke(name:unknown,args:unknown):Promise<CallResult>{
     try{
       let response:Response;
       if(name===triageAction.toolId){
@@ -168,6 +174,29 @@ export function createLocalMcpToolCatalog(request:Request,env:LocalMcpEnv,
       }
       return fail("unavailable");
     }catch{return fail("unavailable");}
+  }
+  async function call(name:unknown,args:unknown):Promise<CallResult>{
+    // Do not touch persistence for disabled or unsafe transport requests.
+    const rejection=admission();if(rejection)return rejection;
+    const available=await inspectCatalog();
+    const actor=available.kind==="ok"?available.actor:undefined;
+    const tool=available.kind==="ok"?available.tools.find(t=>t.name===name):undefined;
+    const result=available.kind==="error"?available:tool?await invoke(tool.name,args):fail("forbidden");
+    // Transport outcome, not proof of an effect or permission to retry.
+    // An unauthorized or unknown name is never persisted.
+    const category=result.kind==="error"?(isAiAuditErrorCategory(result.code)?result.code:"dependency_failure"):undefined;
+    const event:AuditEvent={...ctx,category:"system",action:"mcp.tool.call",
+      outcome:result.kind==="ok"?"success":"failure",scopeId:triageScopeId,
+      resourceType:"mcp_tool",resourceId:tool?.name??"mcp.tool.call",
+      ...(category?{reason:category}:{}),
+      ...(actor?{actorId:actor.actorId,actorIdentity:actor,aiTrace:{stage:"tool_call",
+        agentId:actor.actorId,agentInstanceId:actor.agentInstanceId,clientId:actor.clientId,
+        delegatedUserId:actor.delegatedUserId,toolId:tool?.name??"mcp.tool.call",operation:"mcp.tool.call",
+        ...(tool?{risk:tool.risk}:{}),...(category?{errorCategory:category}:{})}}:{})};
+    writeAuditSafely(audit,event);
+    try{await new D1DurableAuditStore({db:env.DB,environment:"local"}).append(event);}
+    catch{return fail("unavailable");}
+    return result;
   }
   return {list,call};
 }
