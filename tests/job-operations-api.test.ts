@@ -127,12 +127,14 @@ test("#430 configured single scope permits authorized bounded list and retry pre
   const query = "?scopeId=" + configuredScope;
   const list = await f.call("", "GET", query, configuredScope);
   assert.equal(list?.status, 200);
-  const payload = await list?.json();
+  assert.ok(list);
+  const payload = await list.json() as { items: { jobId: string }[] };
   assert.equal(payload.items[0].jobId, "job-1");
   assert.doesNotMatch(JSON.stringify(payload), /private-key|private-fingerprint/);
   const preview = await f.call("/job-1/retry/preview", "GET", query, configuredScope);
   assert.equal(preview?.status, 200);
-  const body = await preview?.json();
+  assert.ok(preview);
+  const body = await preview.json() as { expectedAttempt: number; expectedUpdatedAt: string };
   assert.equal(body.expectedAttempt, 1);
   assert.equal(body.expectedUpdatedAt, fixtureTime);
   assert.deepEqual(f.counts(), { jobReads: 2, effects: 0, auditWrites: 0 });
