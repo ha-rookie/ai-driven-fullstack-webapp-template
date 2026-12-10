@@ -212,3 +212,41 @@ test("#430 failure after side effect is UNKNOWN, never safe-to-retry REJECTED", 
   assert.equal(executed, 1);
   assert.equal(auditWrites, 2);
 });
+
+
+test("#430 durable admission failure prevents controlled change and privileged effects", async () => {
+  for (const affectedCount of [1, 101]) {
+    const controlled = { ...definition, baseRisk: "CONTROLLED_CHANGE" as const };
+    const req = { ...request, definition: controlled, affectedCount };
+    let effects = 0;
+    const audit = new MemoryAuditLogger();
+    const service = new OperationsApplicationService(new OperationRegistry([{
+      definition: controlled, async execute() { effects++; return { result: "SUCCESS" }; },
+    }]), audit, { async append() { throw Error("durable unavailable"); } });
+    const result = await service.execute(req, service.preview({allowed:true}, req), {
+      ...context, evidence: { confirmed:true, reason:"private reason", stepUpVerified:true },
+    });
+    assert.equal(result.execution.result, "REJECTED"); assert.equal(effects,0);
+    assert.equal(audit.events.length,0);
+  }
+});
+test("#430 durable outcome failure after controlled change is UNKNOWN, not rejection", async () => {
+  const controlled = { ...definition, baseRisk: "CONTROLLED_CHANGE" as const };
+  const req = { ...request, definition: controlled };
+  const events: AuditEvent[] = [];
+  let effects = 0;
+  const service = new OperationsApplicationService(new OperationRegistry([{
+    definition:controlled, async execute() {
+      assert.equal(events[0]?.action,"operation.job.retry.admitted");
+      effects++; return {result:"SUCCESS"};
+    }, async verify(){return {status:"PASSED"};},
+  }]), new MemoryAuditLogger(), {async append(event){
+    if(events.length)throw Error("outcome unavailable");events.push(event);
+  }});
+  const result = await service.execute(req,service.preview({allowed:true},req),{
+    ...context,evidence:{confirmed:true,reason:"private reason"},
+  });
+  assert.equal(effects,1);assert.equal(result.execution.result,"UNKNOWN");
+  assert.equal(result.verification.status,"UNKNOWN");
+  assert.ok(!JSON.stringify(events).includes("private reason"));
+});
