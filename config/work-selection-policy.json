@@ -26,6 +26,10 @@
     {
       "issue": 834,
       "reason": "2026-12-04 user-authorized temporary development dependency audit remediation: package.json and package-lock.json only; prefer existing compatible Dependabot PRs, no audit bypass, required CI, Secret Detection and acceptance remain mandatory."
+    },
+    {
+      "issue": 547,
+      "reason": "2026-12-11 owner-approved narrow exception #597 decision 7604656380: existing dev-loop-resume/state read-only CI aggregation, decision-ready structured output and existing self-tests only; #430 remains focus/Open. No autonomous mutation, workflow/permission changes, remote operations or verification-only PRs."
     }
   ],
   "governanceChangeIssues": [
