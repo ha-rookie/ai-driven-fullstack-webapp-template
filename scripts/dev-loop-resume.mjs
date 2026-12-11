@@ -345,7 +345,7 @@ const goodJobs = Object.fromEntries(goodRuns.map((run, idx) => [run.id, [{
 const fixtureEvidence = { complete: true, inventoryVerified: true, repository: "example/project",
   pr, changedPaths: ["scripts/dev-loop-resume.mjs"], jobsByRun: goodJobs };
 
-const selfTest = () => {
+const selfTest = async () => {
   const derive = (values = {}) => deriveResume({
     repository: "example/project", issueNumber: 547, issue, prNumber: pr.number,
     pr, runs: goodRuns, ciEvidence: fixtureEvidence, mainSha: pr.base.sha, ...values,
@@ -394,12 +394,52 @@ const selfTest = () => {
   assert.equal(derive({ runs: [...goodRuns, { ...httpRun, path: ".github/workflows/unknown.yml" }] }).currentStep, "blocked_unverified");
   assert.equal(knownInventory(Object.entries(WORKFLOW_BLOBS).map(([name, sha]) => ({ name, sha, type: "file" }))), true);
   assert.equal(knownInventory([]), false);
-  console.log("Dev-loop read-only resume self-test: fixed-head CI and applicability cases passed");
+  await assert.rejects(() => completeList(async () => ({ total_count: 2, jobs: [goodJobs[1][0]] }), "jobs", "jobs"), /list_incomplete/u);
+  const pageOne = Array.from({ length: 100 }, (_, i) => ({ id: i + 1 }));
+  const pages = await completeList(async route => ({ total_count: 101, jobs:
+    route.endsWith("page=1") ? pageOne : [{ id: 101 }] }), "jobs", "jobs");
+  assert.equal(pages.length, 101);
+  assert.equal(uniqueIds([...pages, pages[0]]), false);
+  const inventory = Object.entries(WORKFLOW_BLOBS).map(([name, sha]) => ({ name, sha, type: "file" }));
+  const livePr = { ...pr, changed_files: 1 };
+  const main = { ref: "refs/heads/main", object: { type: "commit", sha: pr.base.sha } };
+  const liveRead = async (_, route) => {
+    if (route === "issues/547") return issue;
+    if (route === "pulls/100") return livePr;
+    if (route === "git/ref/heads/main") return main;
+    if (route.startsWith("pulls/100/files?")) return [{ filename: "scripts/dev-loop-resume.mjs" }];
+    if (route.startsWith("actions/runs?")) return { total_count: 2, workflow_runs: goodRuns };
+    if (route.startsWith("contents/.github/workflows?")) return inventory;
+    for (const run of goodRuns) {
+      if (route === "actions/runs/" + run.id) return run;
+      if (route.startsWith("actions/runs/" + run.id + "/attempts/1/jobs?"))
+        return { total_count: 1, jobs: goodJobs[run.id] };
+    }
+    throw Error("unexpected_route");
+  };
+  const liveArgs = { repository: "example/project", issueNumber: 547, prNumber: 100, read: liveRead };
+  const live = await fetchLiveResume(liveArgs);
+  assert.equal(live.currentStep, "ready_for_merge_review");
+  assert.equal(live.permittedToExecute, false);
+  assert.equal(live.acceptance, "not_evaluated");
+  assert.equal(live.approval, "not_evaluated");
+  let reads = 0;
+  const raced = await fetchLiveResume({ ...liveArgs, read: async (repo, route) =>
+    route === "pulls/100" && ++reads === 2
+      ? { ...livePr, head: { ...pr.head, sha: fakeSha("c") } } : liveRead(repo, route) });
+  assert.equal(raced.currentStep, "blocked_unverified");
+  assert.equal(raced.ciEvidenceComplete, false);
+  const missing = await fetchLiveResume({ ...liveArgs, read: async (repo, route) =>
+    route.startsWith("actions/runs?") ? { total_count: 3, workflow_runs: goodRuns } : liveRead(repo, route) });
+  assert.equal(missing.currentStep, "blocked_unverified");
+  console.log("Dev-loop read-only resume self-test: fixed-head CI, applicability, bounded listing and race cases passed");
 };
 
 // Shared by the state checkpoint CLI: one current GitHub GET path, not a
 // second implementation that might disagree about required checks.
 export const fetchLiveResume = async ({ repository, issueNumber, prNumber = null, previous = null, read = boundedGet }) => {
+  if (!REPO.test(repository || "") || repository.split("/").some(part => part === "." || part === "..") ||
+      !positive(issueNumber) || (prNumber !== null && !positive(prNumber))) throw Error("invalid_scope");
   const api = suffix => read(repository, suffix);
   const [issueValue, prValue, mainValue] = await Promise.all([
     api("issues/" + issueNumber),
@@ -466,7 +506,7 @@ export const fetchLiveResume = async ({ repository, issueNumber, prNumber = null
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  if (args.selfTest) { selfTest(); return; }
+  if (args.selfTest) { await selfTest(); return; }
   let previous = null;
   if (args["--previous"]) {
     previous = JSON.parse(await readFile(args["--previous"], "utf8"));
