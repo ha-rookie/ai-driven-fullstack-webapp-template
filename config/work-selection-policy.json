@@ -30,6 +30,10 @@
     {
       "issue": 547,
       "reason": "2026-12-11 owner-approved narrow exception #597 decision 7604656380: existing dev-loop-resume/state read-only CI aggregation, decision-ready structured output and existing self-tests only; #430 remains focus/Open. No autonomous mutation, workflow/permission changes, remote operations or verification-only PRs."
+    },
+    {
+      "issue": 694,
+      "reason": "2026-12-12 owner-approved narrow exception #597 decision 7644477689: manual-only isolated Local formal ST execution workflow using existing Playwright/Local D1/MCP; fixed target SHA, allowlisted suite, loopback-only network namespace, least privilege and bounded evidence. Focus430 remains Open 8/10. No normal CI changes, performance, additional management foundation, remote operations or ST dispatch without separate approval."
     }
   ],
   "governanceChangeIssues": [
