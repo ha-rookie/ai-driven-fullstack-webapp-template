@@ -121,6 +121,8 @@ test("#430 stale, reordered, duplicated, cross-scope, absent audit or illegal re
     { ...r, observedAt: "2026-10-18T05:45:00.000Z" },
     { ...r, steps: r.steps.slice(1) },
     { ...r, steps: [r.steps[0], r.steps[0]] },
+    { ...r, steps: r.steps.map((s, i) => i === 3
+      ? { ...s, auditEventId: r.steps[0]!.auditEventId } : s) },
     { ...r, steps: r.steps.map((s, i) => i === 3 ? { ...s, auditEventId: "" } : s) },
     { ...r, steps: r.steps.map((s, i) => i === 2 ? { ...s, recordedAt: "2026-10-18T05:10:00.000Z" } : s) },
     { ...r, steps: [...r.steps, { id: "resume_service", result: "PASSED",

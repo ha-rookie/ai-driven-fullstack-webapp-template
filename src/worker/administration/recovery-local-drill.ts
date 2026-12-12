@@ -91,7 +91,9 @@ export const readLocalRecoveryDrill = async (
   const check = (index: number): "PASSED" | "FAILED" | "UNKNOWN" =>
     steps[index]?.result ?? "UNKNOWN";
   const complete = steps.length === 10 && steps.every(step => step.result === "PASSED");
-  const postRestoreChecks = steps.length < 5 ? null : {
+  // A failed Restore is still a valid audited checkpoint; post-restore
+  // verification cannot exist until Restore itself has passed.
+  const postRestoreChecks = steps[4]?.result !== "PASSED" ? null : {
     application: check(9), dataIntegrity: check(5), businessConsistency: check(6),
     integrations: check(7), jobs: check(8),
     security: complete ? "PASSED" as const : "UNKNOWN" as const,
