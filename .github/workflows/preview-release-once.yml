@@ -1,0 +1,343 @@
+name: Conditional Preview release migration
+run-name: ${{ github.event.comment.id == 7652359830 && 'Preview release approval 7652301304' || 'Ignored Preview release event' }}
+
+on:
+  issue_comment:
+    types: [edited]
+
+permissions:
+  contents: read
+  issues: read
+  actions: read
+
+jobs:
+  migrate:
+    if: >-
+      github.repository_id == '1389582087' &&
+      github.event.issue.number == 632 &&
+      github.event.issue.id == 5807165083 &&
+      github.event.issue.pull_request == null &&
+      github.event.comment.id == 7652359830 &&
+      github.event.comment.author_association == 'OWNER' &&
+      github.event.comment.user.id == 104521513 &&
+      github.actor_id == '104521513' &&
+      github.event.sender.id == 104521513 &&
+      github.run_attempt == '1' &&
+      github.event.changes.body.from == 'PREVIEW_RELEASE_PENDING approval=7652301304 target=8855801070813b03a8d886556a1607d49cd1b25c migrations=0038-0048' &&
+      github.event.comment.body == 'RUN_PREVIEW_RELEASE approval=7652301304 target=8855801070813b03a8d886556a1607d49cd1b25c migrations=0038-0048'
+    concurrency:
+      group: preview-d1-migration
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: preview
+    env:
+      TARGET_SHA: '8855801070813b03a8d886556a1607d49cd1b25c'
+      EXPECTED_PENDING: '0038_user_preferences.sql,0039_workhub_table_views.sql,0040_personalization.sql,0041_notification_preferences.sql,0042_agent_identity.sql,0043_agent_approval.sql,0044_agent_tasks.sql,0045_ai_operation_control.sql,0046_agent_quota.sql,0047_agent_quota_reconciliation.sql,0048_usage_ledger.sql'
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - name: Admit immutable owner request and candidate history
+        id: gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          repo = 'ha-rookie/ai-driven-fullstack-webapp-template'
+          prefix = 'repos/' + repo
+          target = '8855801070813b03a8d886556a1607d49cd1b25c'
+          tree = 'b36552c23a94716cab13f6a1d62a09ff45ffde1b'
+          request, approval, actor, app = 7652359830, 7652301304, 104521513, 1144995
+          title = 'Preview release approval 7652301304'
+          suffix = ' approval=7652301304 target=' + target + ' migrations=0038-0048'
+          pending, command = 'PREVIEW_RELEASE_PENDING' + suffix, 'RUN_PREVIEW_RELEASE' + suffix
+          
+          def require(ok):
+              if not ok: raise ValueError('admission denied')
+          
+          def get(path):
+              raw = subprocess.check_output(['gh','api','--method','GET',path], timeout=20, stderr=subprocess.DEVNULL)
+              require(len(raw) <= 8*1024*1024)
+              return json.loads(raw)
+          
+          def owner(c, ident, issue):
+              require(c['id']==ident and c['user']['id']==actor and c['author_association']=='OWNER')
+              require(c['performed_via_github_app']['id']==app)
+              require(c['issue_url']=='https://api.github.com/'+prefix+'/issues/'+str(issue))
+          
+          def admit(e, event):
+              require(e['GITHUB_EVENT_NAME']=='issue_comment' and e['GITHUB_REF']=='refs/heads/main')
+              require(e['GITHUB_REPOSITORY']==repo and e['GITHUB_RUN_ATTEMPT']=='1' and int(e['GITHUB_ACTOR_ID'])==actor)
+              require(event['action']=='edited' and event['repository']['id']==1389582087 and event['repository']['full_name']==repo and event['repository']['default_branch']=='main')
+              require(event['sender']['id']==actor and event['issue']['number']==632 and event['issue']['id']==5807165083 and event['issue']['state']=='open' and not event['issue'].get('pull_request'))
+              c=event['comment']
+              require(c['id']==request and c['user']['id']==actor and c['author_association']=='OWNER' and c['body']==command)
+              require(event['changes']['body']['from']==pending and c['created_at']=='2026-12-12T13:24:17Z' and c['updated_at']>c['created_at'])
+              live=get(prefix+'/issues/comments/'+str(request))
+              owner(live,request,632)
+              require(live['body']==command and live['created_at']==c['created_at'] and live['updated_at']==c['updated_at'])
+              approved=get(prefix+'/issues/comments/'+str(approval))
+              owner(approved,approval,597)
+              require(approved['created_at']==approved['updated_at']=='2026-12-12T13:20:08Z' and approved['body'].startswith('2026-12-12｜本人明示承認：一括実行計画7652212779/Revision124'))
+              issue=get(prefix+'/issues/632')
+              require(issue['id']==5807165083 and issue['state']=='open' and not issue.get('pull_request'))
+              workflow=get(prefix+'/actions/workflows/preview-release-once.yml')
+              wid=workflow['id']
+              require(workflow['path']=='.github/workflows/preview-release-once.yml' and workflow['state']=='active')
+              history=get(prefix+'/actions/workflows/'+str(wid)+'/runs?per_page=100')
+              runs=history['workflow_runs']
+              require(isinstance(runs,list) and history['total_count']==len(runs) and len(runs)<=100 and len({r['id'] for r in runs})==len(runs))
+              matches=[r for r in runs if r['id']==int(e['GITHUB_RUN_ID'])]
+              require(len(matches)==1)
+              cur=matches[0]
+              require(cur['workflow_id']==wid and cur['run_attempt']==1 and cur['event']=='issue_comment' and cur['display_title']==title and cur['head_sha']==e['GITHUB_SHA'] and cur['head_branch']=='main')
+              require(cur['actor']['id']==actor and cur['triggering_actor']['id']==actor and isinstance(cur['run_number'],int))
+              for r in runs:
+                  require(r['workflow_id']==wid and isinstance(r['run_number'],int))
+                  if r['id']==cur['id']: continue
+                  require(r['run_number']!=cur['run_number'] and r['event']!='workflow_dispatch')
+                  if r['run_number']<cur['run_number']: require(r['display_title']!=title)
+              current=get(prefix+'/branches/main')
+              require(current['commit']['sha']==e['GITHUB_SHA'])
+              commit=get(prefix+'/commits/'+target)
+              require(commit['sha']==target and commit['commit']['tree']['sha']==tree)
+              listing=get(prefix+'/git/trees/'+tree+'?recursive=1')
+              require(listing['sha']==tree and listing['truncated'] is False)
+              names=sorted(x['path'].split('/')[-1] for x in listing['tree'] if x['type']=='blob' and re.fullmatch(r'migrations/[0-9]{4}_[A-Za-z0-9_-]+\.sql',x['path']))
+              require(len(names)==48 and all(n.startswith(f'{i+1:04d}_') for i,n in enumerate(names)))
+              return names
+          
+          try:
+              with open(os.environ['GITHUB_EVENT_PATH'],encoding='utf-8') as f: event=json.load(f)
+              names=admit(os.environ,event)
+              with open(os.path.join(os.environ['RUNNER_TEMP'],'preview-release-expected.json'),'x',encoding='utf-8') as f: json.dump(names,f)
+              print('Fixed approval, request, candidate and history admitted')
+          except Exception:
+              print('Preview release admission denied')
+              raise SystemExit(1)
+          PY
+      - name: Checkout exact admitted main
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify frozen application and current main
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$TARGET_SHA" HEAD
+          test "$(git diff --name-only "$TARGET_SHA" HEAD | sort)" = "$(printf '%s\n' .github/workflows/preview-metadata-preflight.yml .github/workflows/preview-release-once.yml config/work-selection-policy.json)"
+          node scripts/preview-d1-migration-guard.mjs --check-config
+          node scripts/preview-d1-migration-guard.mjs --self-test
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install locked dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts
+      - name: Prepare bounded preflight and offline tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          cat > "$RUNNER_TEMP/preview-release.mjs" <<'NODE'
+          import assert from 'node:assert/strict';
+          import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { createHash } from 'node:crypto';
+          const DB='f1ce1268-2be2-4a20-ab10-a94c32feee64', DB_NAME='ai-driven-webapp-template-preview';
+          const WORKER='ai-driven-fullstack-webapp-template-preview';
+          const OLD='5b214ca0-7050-4336-bbd2-3c008bd3c9bb';
+          const TARGET='8855801070813b03a8d886556a1607d49cd1b25c';
+          const ORIGIN='https://ai-driven-fullstack-webapp-template-preview.ha-rookie.workers.dev';
+          const limits={requests:80000,rowsRead:4000000,rowsWritten:80000,totalStorage:4000000000,databaseSize:400000000};
+          const nonnegative=n=>Number.isSafeInteger(n)&&n>=0;
+          const require=(v)=>{if(!v)throw Error('unverified')};
+          function freePlan(d){
+           const rows=d.result;
+           require(d.success===true&&Array.isArray(rows)&&rows.length<=100);
+           if(d.result_info)require(d.result_info.total_count===rows.length&&d.result_info.count===rows.length&&d.result_info.page===1);
+           require(rows.every(x=>x&&typeof x.rate_plan?.id==='string'));
+           const workers=rows.filter(x=>/workers/i.test(x.rate_plan.id+' '+(x.rate_plan.public_name??'')));
+           require(workers.length===1);
+           const w=workers[0];
+           require(w.rate_plan.public_name==='Workers Free'&&w.price===0&&['Provisioned','Paid'].includes(w.state));
+           return true;
+          }
+          function storage(d){
+           require(d.success===true&&Array.isArray(d.result)&&d.result.length<=100&&d.result_info?.page===1&&d.result_info.count===d.result.length&&d.result_info.total_count===d.result.length);
+           const ids=d.result.map(x=>x.uuid);
+           require(new Set(ids).size===ids.length&&d.result.every(x=>typeof x.uuid==='string'&&nonnegative(x.file_size)));
+           const pinned=d.result.find(x=>x.uuid===DB);
+           require(pinned?.name===DB_NAME&&pinned.file_size<limits.databaseSize);
+           const total=d.result.reduce((a,x)=>a+x.file_size,0);
+           require(nonnegative(total)&&total<limits.totalStorage);
+           return {databaseSizeBytes:pinned.file_size,accountStorageBytes:total};
+          }
+          function workerSettings(d){
+           const b=d.result?.bindings;
+           require(d.success===true&&Array.isArray(b)&&new Set(b.map(x=>x.name)).size===b.length);
+           const get=n=>b.find(x=>x.name===n);
+           require(b.every(x=>['DB','ASSETS','RUNTIME_ENVIRONMENT','WORKHUB_DEMO_MODE'].includes(x.name)));
+           require(get('DB')?.type==='d1'&&get('DB')?.id===DB);
+           require(get('RUNTIME_ENVIRONMENT')?.type==='plain_text'&&get('RUNTIME_ENVIRONMENT')?.text==='preview');
+           require(get('WORKHUB_DEMO_MODE')?.type==='plain_text'&&get('WORKHUB_DEMO_MODE')?.text==='true');
+           require(!get('ASSETS')||get('ASSETS').type==='assets');
+           return 'demo_configured';
+          }
+          function deployment(d){
+           const v=d.result?.deployments?.[0]?.versions;
+           require(d.success===true&&Array.isArray(v)&&v.length===1&&v[0].version_id===OLD&&v[0].percentage===100);
+           return true;
+          }
+          function rows(d,key){
+           require(!d.errors||Array.isArray(d.errors)&&d.errors.length===0);
+           const a=d.data?.viewer?.accounts;
+           require(Array.isArray(a)&&a.length===1&&Array.isArray(a[0][key]));
+           return a[0][key];
+          }
+          function d1Usage(d){
+           const a=rows(d,'d1AnalyticsAdaptiveGroups');
+           require(a.length===1&&a[0].avg?.sampleInterval===1);
+           const s=a[0].sum;
+           require(nonnegative(s?.rowsRead)&&nonnegative(s?.rowsWritten)&&s.rowsRead<limits.rowsRead&&s.rowsWritten<limits.rowsWritten);
+           return {rowsRead:s.rowsRead,rowsWritten:s.rowsWritten};
+          }
+          function workerUsage(d){
+           const a=rows(d,'workersInvocationsAdaptive');
+           require(a.length>0&&a.length<10000&&a.every(x=>x.dimensions?.sampleInterval===1&&nonnegative(x.sum?.requests)));
+           const n=a.reduce((total,x)=>total+x.sum.requests,0);
+           require(nonnegative(n)&&n<limits.requests);
+           return {requests:n};
+          }
+          function prefix(q,expected){
+           require(q.success===true&&Array.isArray(q.result)&&q.result.length===1);
+           const r=q.result[0];
+           require(r.success===true&&r.meta?.changes===0&&(r.meta.rows_written===undefined||r.meta.rows_written===0)&&(r.meta.changed_db===undefined||r.meta.changed_db===false));
+           require(Array.isArray(r.results)&&r.results.length===expected.length&&r.results.every((x,i)=>Object.keys(x).length===1&&x.name===expected[i]));
+           return true;
+          }
+          function tests(){
+           const good={success:true,result:[{rate_plan:{id:'WORKERS_FREE',public_name:'Workers Free'},price:0,state:'Provisioned'}]};
+           assert(freePlan(good));
+           for(const d of [{success:true,result:[]},{success:true,result:[{...good.result[0],price:5}]},{success:true,result:[...good.result,{rate_plan:{id:'WORKERS_PAID'},price:5,state:'Paid'}]}])assert.throws(()=>freePlan(d));
+           const list={success:true,result:[{uuid:DB,name:DB_NAME,file_size:794624}],result_info:{count:1,total_count:1,page:1}};
+           assert.equal(storage(list).databaseSizeBytes,794624);
+           assert.throws(()=>storage({...list,result_info:{count:1,total_count:2,page:1}}));
+           const settings={success:true,result:{bindings:[{name:'DB',type:'d1',id:DB},{name:'RUNTIME_ENVIRONMENT',type:'plain_text',text:'preview'},{name:'WORKHUB_DEMO_MODE',type:'plain_text',text:'true'}]}};
+           assert.equal(workerSettings(settings),'demo_configured');
+           assert.throws(()=>workerSettings({success:true,result:{bindings:[...settings.result.bindings,{name:'AI',type:'ai'}]}}));
+           assert(deployment({success:true,result:{deployments:[{versions:[{version_id:OLD,percentage:100}]}]}}));
+           assert.throws(()=>deployment({success:true,result:{deployments:[{versions:[{version_id:OLD,percentage:50}]}]}}));
+           const data=(key,a)=>({errors:null,data:{viewer:{accounts:[{[key]:a}]}}});
+           assert.equal(d1Usage(data('d1AnalyticsAdaptiveGroups',[{avg:{sampleInterval:1},sum:{rowsRead:2,rowsWritten:1}}])).rowsRead,2);
+           assert.throws(()=>d1Usage(data('d1AnalyticsAdaptiveGroups',[{avg:{sampleInterval:2},sum:{rowsRead:2,rowsWritten:1}}])));
+           assert.throws(()=>d1Usage(data('d1AnalyticsAdaptiveGroups',[])));
+           assert.equal(workerUsage(data('workersInvocationsAdaptive',[{dimensions:{sampleInterval:1},sum:{requests:1}}])).requests,1);
+           assert.throws(()=>workerUsage(data('workersInvocationsAdaptive',[{dimensions:{sampleInterval:2},sum:{requests:1}}])));
+           assert.throws(()=>workerUsage(data('workersInvocationsAdaptive',[])));
+           const q={success:true,result:[{success:true,meta:{changes:0},results:[{name:'a'}]}]};
+           assert(prefix(q,['a']));assert.throws(()=>prefix(q,['b']));
+           console.log('Offline conditional gate: 18 assertions PASS');
+          }
+          const mode=process.argv[2];
+          if(mode==='--self-test'){tests();process.exit(0)}
+          const account=process.env.CLOUDFLARE_ACCOUNT_ID, workerToken=process.env.CLOUDFLARE_API_TOKEN, d1Token=process.env.D1_TOKEN;
+          const tmp=process.env.RUNNER_TEMP;
+          const root='https://api.cloudflare.com/client/v4';
+          const base=root+'/accounts/'+account;
+          const db=base+'/d1/database/'+DB;
+          const worker=base+'/workers/scripts/'+WORKER;
+          async function request(url,token,body){
+           require(/^[0-9a-f]{32}$/u.test(account??'')&&typeof token==='string'&&token.length>0);
+           const r=await fetch(url,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),redirect:'error',signal:AbortSignal.timeout(10000)});
+           require(r.ok);
+           const reader=r.body.getReader(),chunks=[];let size=0;
+           while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>1048576){await reader.cancel();throw Error('unverified')}chunks.push(Buffer.from(value))}
+           return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          }
+          const expected=()=>JSON.parse(readFileSync(join(tmp,'preview-release-expected.json'),'utf8'));
+          const evidenceDir=join(tmp,'preview-release-evidence');
+          const evidence={schemaVersion:1,targetSha:TARGET,workflowSha:process.env.GITHUB_SHA,runId:process.env.GITHUB_RUN_ID,runAttempt:1,approvalId:7652301304,requestId:7652359830,environment:'preview',checks:{},limits,formalAcceptance:'not_evaluated'};
+          async function check(id,fn){
+           try{const value=await fn();evidence.checks[id]={status:'verified',...((value&&typeof value==='object')?value:{})};return true}
+           catch{evidence.checks[id]={status:'unverified'};return false}
+          }
+          if(mode==='--preflight'){
+           let pass=true;
+           const doCheck=async(id,fn)=>{if(!await check(id,fn))pass=false};
+           await doCheck('freeContract',async()=>{require(freePlan(await request(base+'/subscriptions',workerToken)))});
+           await doCheck('storage',async()=>storage(await request(base+'/d1/database?page=1&per_page=100',d1Token)));
+           const end=new Date().toISOString(),day=end.slice(0,10),start=day+'T00:00:00.000Z';
+           evidence.observedAt=end;
+           const dq='query D1($accountTag:string!,$start:Date,$end:Date){viewer{accounts(filter:{accountTag:$accountTag}){d1AnalyticsAdaptiveGroups(limit:2,filter:{date_geq:$start,date_leq:$end}){sum{rowsRead rowsWritten} avg{sampleInterval}}}}}';
+           const wq='query Workers($accountTag:string!,$start:string!,$end:string!){viewer{accounts(filter:{accountTag:$accountTag}){workersInvocationsAdaptive(limit:10000,filter:{datetime_geq:$start,datetime_leq:$end}){sum{requests} dimensions{sampleInterval}}}}}';
+           await doCheck('d1DailyUsage',async()=>d1Usage(await request(root+'/graphql',workerToken,{query:dq,variables:{accountTag:account,start:day,end:day}})));
+           await doCheck('workerDailyUsage',async()=>workerUsage(await request(root+'/graphql',workerToken,{query:wq,variables:{accountTag:account,start,end}})));
+           await doCheck('previewIdentity',async()=>{const x=await request(db,d1Token);require(x.success===true&&x.result?.uuid===DB&&x.result?.name===DB_NAME)});
+           await doCheck('workerSettings',async()=>({authMode:workerSettings(await request(worker+'/settings',workerToken))}));
+           await doCheck('rollbackBaseline',async()=>{require(deployment(await request(worker+'/deployments',workerToken)))});
+           await doCheck('unauthenticatedBoundary',async()=>{const r=await fetch(ORIGIN+'/api/auth/me',{redirect:'error',signal:AbortSignal.timeout(10000)});require(r.status===401);const raw=await r.text();require(raw.length<=4096&&JSON.parse(raw).authenticated===false)});
+           await doCheck('recoveryPoint',async()=>{const at=new Date().toISOString();const x=await request(db+'/time_travel/bookmark',d1Token);const b=x.result?.bookmark;require(x.success===true&&typeof b==='string'&&b.length>0&&b.length<=4096);return {capturedAt:at,bookmarkDigest:createHash('sha256').update(b).digest('hex')}});
+           evidence.status=pass?'admitted':'blocked';
+           mkdirSync(evidenceDir,{recursive:false});writeFileSync(join(evidenceDir,'preflight.json'),JSON.stringify(evidence,null,2)+'\n',{flag:'wx'});
+           console.log('Conditional Preview preflight: '+evidence.status);
+           if(!pass)process.exitCode=1;
+          }else if(mode==='--verify'){
+           const q=await request(db+'/query',d1Token,{sql:'SELECT name FROM d1_migrations ORDER BY id LIMIT 49'});
+           require(prefix(q,expected()));
+           writeFileSync(join(evidenceDir,'migration.json'),JSON.stringify({schemaVersion:1,runId:process.env.GITHUB_RUN_ID,workflowSha:process.env.GITHUB_SHA,targetSha:TARGET,appliedCount:48,pendingCount:0,status:'verified',changes:0},null,2)+'\n',{flag:'wx'});
+           console.log('Post-migration history verified');
+          }else{process.exitCode=1}
+          NODE
+          node "$RUNNER_TEMP/preview-release.mjs" --self-test
+      - name: Establish all environment prerequisites before any mutation
+        id: preflight
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_TOKEN: ${{ secrets.CLOUDFLARE_D1_MIGRATION_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          node "$RUNNER_TEMP/preview-release.mjs" --preflight
+      - name: Recheck exact approved pending list and apply once
+        id: apply
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_MIGRATION_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          node -e 'const f=require("fs");const p=JSON.parse(f.readFileSync(process.env.RUNNER_TEMP+"/preview-release-evidence/preflight.json"));if(p.status!=="admitted"||p.runId!==process.env.GITHUB_RUN_ID||p.workflowSha!==process.env.GITHUB_SHA||!p.checks.recoveryPoint.capturedAt||Date.now()-Date.parse(p.checks.recoveryPoint.capturedAt)>120000)process.exit(1)'
+          npx wrangler d1 migrations list DB --remote --preview > "$RUNNER_TEMP/preview-pending-first.txt" 2>&1
+          node scripts/preview-d1-migration-guard.mjs --check-plan "$RUNNER_TEMP/preview-pending-first.txt"
+          npx wrangler d1 migrations list DB --remote --preview > "$RUNNER_TEMP/preview-pending-final.txt" 2>&1
+          node scripts/preview-d1-migration-guard.mjs --check-plan "$RUNNER_TEMP/preview-pending-final.txt"
+          npx wrangler d1 migrations apply DB --remote --preview > "$RUNNER_TEMP/preview-apply-private.txt" 2>&1
+          echo "Approved migration apply completed"
+      - name: Verify exact 48 applied migrations
+        id: verify
+        env:
+          D1_TOKEN: ${{ secrets.CLOUDFLARE_D1_MIGRATION_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          node "$RUNNER_TEMP/preview-release.mjs" --verify
+      - name: Upload only bounded preflight and migration verification
+        if: always() && steps.gate.outcome == 'success' && steps.preflight.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-release-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/preview-release-evidence/*.json
+          if-no-files-found: error
+          retention-days: 7
