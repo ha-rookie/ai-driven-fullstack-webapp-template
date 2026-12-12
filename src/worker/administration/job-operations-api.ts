@@ -328,9 +328,15 @@ export const handleJobOperationsApi = async (
         WHERE environment = ? AND state IN ('failed', 'dead_letter')
         GROUP BY state
       `).bind(environment).all<{ state: string; total: number }>();
+      if (result.success === false || !Array.isArray(result.results)) {
+        throw new Error("Job summary result unavailable");
+      }
       let failed = 0;
       let deadLetter = 0;
-      for (const row of result.results ?? []) {
+      const seen = new Set<string>();
+      for (const row of result.results) {
+        if (seen.has(row.state)) throw new Error("Duplicate job state count");
+        seen.add(row.state);
         if (!Number.isSafeInteger(row.total) || row.total < 0) {
           throw new Error("Invalid count");
         }
@@ -401,12 +407,15 @@ export const handleJobOperationsApi = async (
         LIMIT ?
       `).bind(...values).all<JobRow>();
 
+      if (result.success === false || !Array.isArray(result.results)) {
+        throw new Error("Job list result unavailable");
+      }
       const observedAt = Date.now();
       const scheduleObservation = await observeScheduledOccurrences(options.readScheduledOccurrences,
         environment, scopeId, new Date(observedAt).toISOString());
       return json({
         scheduleObservation,
-        items: (result.results ?? []).map((row) => {
+        items: result.results.map((row) => {
           const adapter = recoveryRegistry.get(row.job_type);
           const terminal = row.state === "failed" || row.state === "dead_letter";
           return {
@@ -462,7 +471,12 @@ export const handleJobOperationsApi = async (
     return error(requestId, 404, "job_operations_unavailable", "Job operations are unavailable for this scope");
   }
 
-  const row = await loadJob(env.DB, environment, retry.jobId);
+  let row: JobRow | null;
+  try {
+    row = await loadJob(env.DB, environment, retry.jobId);
+  } catch {
+    return error(requestId, 503, "job_operations_unavailable", "Job operations are unavailable");
+  }
   if (!row) return error(requestId, 404, "job_not_found", "Job was not found");
   const job = toRecoverable(row);
   if (job.state !== "failed" && job.state !== "dead_letter") {
