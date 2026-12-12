@@ -33,7 +33,7 @@
     },
     {
       "issue": 694,
-      "reason": "2026-12-12 owner-approved narrow exception #597 decision 7644477689: manual-only isolated Local formal ST execution workflow using existing Playwright/Local D1/MCP; fixed target SHA, allowlisted suite, loopback-only network namespace, least privilege and bounded evidence. Focus430 remains Open 8/10. No normal CI changes, performance, additional management foundation, remote operations or ST dispatch without separate approval."
+      "reason": "2026-12-12 owner-approved narrow exception #597 decisions 7644477689 and 7645607763: isolated Local formal ST using existing #911 Playwright/Local D1/MCP, fixed target SHA, allowlisted suite, loopback-only namespace, least privilege and bounded evidence. Permit owner-authenticated issue-comment initiation for the explicitly approved initial all-local run only, exact approval binding, existing Actions history duplicate denial, no rerun, fail closed; no additional management infrastructure. Focus430 remains Open 8/10. No normal CI changes, performance, remote operations or unapproved ST execution."
     }
   ],
   "governanceChangeIssues": [
