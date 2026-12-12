@@ -32,7 +32,9 @@ const inRows: FailureRow[] = [
     provider_key: "reference.webhook", received_at: time },
 ];
 
-const fixture = (options: { failedSource?: Source; role?: string } = {}) => {
+type ReadKind = Source | "counts" | "recent" | "candidates" | "history";
+const fixture = (options: { failedSource?: Source; role?: string;
+  invalidRead?: ReadKind; invalidMode?: "missing" | "failed" | "duplicate"; empty?: boolean } = {}) => {
   const sqlReads: string[] = [];
   const db = {
     prepare(sql: string) {
@@ -66,12 +68,29 @@ const fixture = (options: { failedSource?: Source; role?: string } = {}) => {
               }
               throw new Error("Unrecognized query");
             },
-            async all(): Promise<{ results: FailureRow[] }> {
+            async all(): Promise<{ results?: unknown[]; success?: boolean }> {
               const source: Source = sql.includes("FROM integration_outbox") ? "outbound" : "inbound";
               assert.ok(sql.includes(source === "outbound"
                 ? "FROM integration_outbox" : "FROM inbound_webhook_receipts"));
               sqlReads.push(sql);
               if (options.failedSource === source) throw new Error("hidden-provider-secret");
+              const kind: ReadKind = sql.includes("COUNT(*)") ? "counts"
+                : sql.includes("MAX(updated_at)") ? "history"
+                : sql.includes("ORDER BY updated_at ASC") ? "candidates"
+                : args.at(-1) === 8 ? "recent" : source;
+              if (options.invalidRead === kind) {
+                if (options.invalidMode === "missing") return {};
+                if (options.invalidMode === "failed") return { success: false, results: [] };
+                if (options.invalidMode === "duplicate") {
+                  const row = kind === "counts"
+                    ? { status: "dead_letter", total: 1, eligible: 1, oldest_updated_at: time }
+                    : { status: "delivered", latest_updated_at: time };
+                  return { results: [row, row] };
+                }
+              }
+              if (options.empty || ["counts", "history", "candidates", "recent"].includes(kind)) {
+                return { results: [] };
+              }
               let rows = (source === "outbound" ? outRows : inRows)
                 .filter(r => r.environment === args[0]);
               if (sql.includes("updated_at = ? AND id < ?")) {
@@ -181,4 +200,34 @@ test("#419 source outage fails entire unified queue closed, not partial healthy 
     assert.doesNotMatch(await response.text(), /hidden-provider-secret/u);
   }
   assert.equal((await fixture().call(route + "&cursor=bad%20cursor"))?.status, 400);
+});
+
+test("#430 unavailable D1 observations fail closed across all Integration lists and summary reads", async () => {
+  const scope = "?scopeId=workhub-company";
+  const summary = "/api/admin/integrations/outbox" + scope;
+  const targets: [ReadKind, string][] = [
+    ["outbound", route], ["inbound", route],
+    ["outbound", "/api/admin/integrations/outbox/_failures" + scope],
+    ["inbound", "/api/admin/integrations/inbound/_failures" + scope],
+    ...(["counts", "recent", "candidates", "history"] as const).map(kind => [kind, summary] as [ReadKind, string]),
+  ];
+  for (const [kind, path] of targets) {
+    for (const invalidMode of ["missing", "failed"] as const) {
+      const res = await fixture({ invalidRead: kind, invalidMode }).call(path);
+      assert.equal(res?.status, 503, kind + ":" + invalidMode);
+      const body = await res.text();
+      assert.match(body, /integration_operations_unavailable/u);
+      assert.doesNotMatch(body, /hidden-provider-secret/u);
+    }
+  }
+  for (const kind of ["counts", "history"] as const) {
+    assert.equal((await fixture({ invalidRead: kind, invalidMode: "duplicate" }).call(summary))?.status, 503);
+  }
+  for (const path of new Set(targets.map(([, path]) => path))) {
+    const res = await fixture({ empty: true }).call(path);
+    assert.equal(res?.status, 200, path);
+    const body = await res.json() as { items: unknown[]; counts?: { retryWait: number; deadLetter: number } };
+    assert.deepEqual(body.items, []);
+    if (path === summary) assert.deepEqual(body.counts, { retryWait: 0, deadLetter: 0 });
+  }
 });
