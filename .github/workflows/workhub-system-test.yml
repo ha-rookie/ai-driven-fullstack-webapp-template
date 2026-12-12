@@ -1,0 +1,314 @@
+name: WORKHUB Local System Test evidence
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_sha:
+        description: Approved immutable application commit (40 hex characters)
+        required: true
+        type: string
+      suite:
+        description: Approved Local scenario group (not physical or Preview ST)
+        required: true
+        type: choice
+        options:
+          - local-core
+          - stage-cross
+          - all-local
+      confirmation:
+        description: Type RUN_LOCAL_ST after separate owner approval
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workhub-local-system-test
+  cancel-in-progress: false
+
+jobs:
+  local-st:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ST_TARGET: ${{ inputs.target_sha }}
+      ST_SUITE: ${{ inputs.suite }}
+      ST_CONFIRM: ${{ inputs.confirmation }}
+      WRANGLER_SEND_METRICS: 'false'
+      CLOUDFLARE_SEND_METRICS: 'false'
+      DO_NOT_TRACK: '1'
+    steps:
+      - name: Validate approved dispatch
+        id: gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Runner context is available at step scope, not jobs.env.
+          ST_PRIVATE="$RUNNER_TEMP/workhub-st-private"
+          ST_EVIDENCE="$RUNNER_TEMP/workhub-st-evidence"
+          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/workhub-st-browsers"
+          printf '%s\n' "ST_PRIVATE=$ST_PRIVATE" "ST_EVIDENCE=$ST_EVIDENCE" \
+            "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/main
+          test "$ST_CONFIRM" = RUN_LOCAL_ST
+          # Only the current owner-approved candidate is eligible. New builds
+          # require an explicitly reviewed target change, not arbitrary refs.
+          [[ "$ST_TARGET" =~ ^[0-9a-f]{40}$ ]]
+          test "$ST_TARGET" = 0067ff00b1210809ecd3781f16d38ce91632407f
+          case "$ST_SUITE" in local-core|stage-cross|all-local) ;; *) exit 1 ;; esac
+          mkdir -m 700 "$ST_PRIVATE"
+          mkdir -m 700 "$ST_PRIVATE/home" "$ST_PRIVATE/tmp"
+
+      - name: Checkout workflow commit without retained credentials
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fix application commit and select existing scenarios
+        id: select
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$ST_TARGET" HEAD
+          git checkout --detach "$ST_TARGET"
+          test "$(git rev-parse HEAD)" = "$ST_TARGET"
+          test -z "$(git status --porcelain)"
+          core=(
+            workhub-travel-request workhub-approval-delegation
+            workhub-not-found workhub-hidden-travel-request
+            workhub-approval-recovery workhub-search-unavailable-recovery
+            workhub-my-work-empty-recovery workhub-report-persisted-failure
+            workhub-report-status-recovery workhub-operation-mode-recovery
+            workhub-session-expiry-recovery
+          )
+          cross=(
+            workhub-home-personas workhub-app-launcher-mobile workhub-personalization
+            workhub-expenses workhub-people workhub-documents workhub-unified-search
+            workhub-notification-center workhub-announcements workhub-social
+            workhub-ask-cecil workhub-ask-cecil-l2 workhub-ask-cecil-l3
+            workhub-ask-cecil-escalation workhub-developer-guide
+            workhub-developer-reference workhub-showcase
+            workhub-operations-overview workhub-security-center
+            workhub-integration-status workhub-integration-populated
+            workhub-mcp-approval workhub-agent-approval workhub-agent-quota
+            workhub-ai-control
+          )
+          case "$ST_SUITE" in
+            local-core) selected=("${core[@]}") ;;
+            stage-cross) selected=("${cross[@]}") ;;
+            all-local) selected=("${core[@]}" "${cross[@]}") ;;
+            *) exit 1 ;;
+          esac
+          test "${#selected[@]}" -gt 0
+          for name in "${selected[@]}"; do
+            file="e2e/tests/$name.spec.ts"
+            test -f "$file"
+            printf '%s\n' "$file"
+          done > "$ST_PRIVATE/selected.txt"
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Prepare existing dependencies and browser
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          npm install --no-save --package-lock=false @playwright/test@1.63.0
+          npx playwright install --with-deps chromium
+          test "$(git rev-parse HEAD)" = "$ST_TARGET"
+          git diff --exit-code HEAD
+          test -x node_modules/.bin/playwright
+          test -x node_modules/.bin/wrangler
+
+      - name: Execute selected scenarios in a loopback-only network namespace
+        id: execute
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The host prepares packages/artifact transport. All test code,
+          # browser, Workerd and Local D1 children run in this namespace.
+          ns="wh-st-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          uid="$(id -u)"
+          gid="$(id -g)"
+          test "$uid" -ne 0
+          node_dir="$(dirname "$(command -v node)")"
+          command -v ip >/dev/null
+          command -v setpriv >/dev/null
+          sudo -n ip netns add "$ns"
+          trap 'sudo -n ip netns delete "$ns"' EXIT
+          sudo -n ip -n "$ns" link set lo up
+          # No veth, external interface, host route, retained credential,
+          # privileged child or ambient capability is provided.
+          sudo -n ip netns exec "$ns" setpriv \
+            --reuid "$uid" --regid "$gid" --clear-groups \
+            --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
+            env -i PATH="$node_dir:/usr/bin:/bin:/usr/sbin:/sbin" \
+            HOME="$ST_PRIVATE/home" TMPDIR="$ST_PRIVATE/tmp" \
+            CI=true LANG=C.UTF-8 \
+            PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" \
+            PLAYWRIGHT_JSON_OUTPUT_FILE="$ST_PRIVATE/report.json" \
+            npm_config_offline=true WRANGLER_SEND_METRICS=false \
+            CLOUDFLARE_SEND_METRICS=false DO_NOT_TRACK=1 \
+            bash --noprofile --norc -c '
+              set -euo pipefail
+              private="$1"
+              test "$(id -u)" -ne 0
+              test "$(ip -o link show | wc -l)" -eq 1
+              ip -o link show lo >/dev/null
+              test -z "$(ip -4 route show default)"
+              test -z "$(ip -6 route show default)"
+              grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status
+              grep -Eq "^CapEff:[[:space:]]+0+$" /proc/self/status
+              grep -Eq "^CapBnd:[[:space:]]+0+$" /proc/self/status
+              test "$(git rev-parse HEAD)" = 0067ff00b1210809ecd3781f16d38ce91632407f
+              mapfile -t files < "$private/selected.txt"
+              test "${#files[@]}" -gt 0
+              filters=()
+              for file in "${files[@]}"; do
+                [[ "$file" =~ ^e2e/tests/workhub-[a-z0-9-]+\.spec\.ts$ ]]
+                test -f "$file"
+                filters+=("${file%.spec.ts}\.spec\.ts$")
+              done
+              printf "%s\n" loopback-only > "$private/isolation.txt"
+              exec node_modules/.bin/playwright test --project=desktop-chromium \
+                --workers=1 --retries=0 --trace=off --reporter=json "${filters[@]}"
+            ' bash "$ST_PRIVATE" > "$ST_PRIVATE/execution.log" 2>&1
+
+      - name: Project bounded non-sensitive evidence
+        if: always()
+        shell: bash
+        env:
+          GATE_OUTCOME: ${{ steps.gate.outcome }}
+          SELECT_OUTCOME: ${{ steps.select.outcome }}
+          PREPARE_OUTCOME: ${{ steps.prepare.outcome }}
+          EXECUTE_OUTCOME: ${{ steps.execute.outcome }}
+        run: |
+          set -euo pipefail
+          # No raw test logs, traces, screenshots, DB, session values, error
+          # messages or test titles are published. Only fixed IDs and counts.
+          export ST_PRIVATE="$RUNNER_TEMP/workhub-st-private"
+          export ST_EVIDENCE="$RUNNER_TEMP/workhub-st-evidence"
+          mkdir -m 700 "$ST_EVIDENCE"
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const e = process.env;
+          const approved = '0067ff00b1210809ecd3781f16d38ce91632407f';
+          const knownSuite = ['local-core', 'stage-cross', 'all-local'].includes(e.ST_SUITE);
+          const result = {
+            schemaVersion: 1,
+            runId: e.GITHUB_RUN_ID,
+            runAttempt: e.GITHUB_RUN_ATTEMPT,
+            workflowSha: e.GITHUB_SHA,
+            targetSha: e.ST_TARGET === approved ? approved : null,
+            suite: knownSuite ? e.ST_SUITE : null,
+            environment: 'isolated-local',
+            project: 'desktop-chromium',
+            isolation: 'unverified',
+            status: 'blocked',
+            reason: 'preconditions_not_met',
+            files: [],
+            formalAcceptance: 'not_evaluated',
+            limitations: ['physical_devices_not_run', 'preview_not_run',
+              'provider_and_recovery_not_run', 'mock_results_not_server_acceptance']
+          };
+          const refs = {
+            'workhub-travel-request.spec.ts': ['ST-WH2-05'],
+            'workhub-approval-delegation.spec.ts': ['ST-WH2-06'],
+            'workhub-not-found.spec.ts': ['ST-WH350-A'],
+            'workhub-hidden-travel-request.spec.ts': ['ST-WH350-B'],
+            'workhub-approval-recovery.spec.ts': ['ST-WH350-C', 'ST-WH350-D'],
+            'workhub-search-unavailable-recovery.spec.ts': ['ST-WH350-E'],
+            'workhub-my-work-empty-recovery.spec.ts': ['ST-WH350-F'],
+            'workhub-report-persisted-failure.spec.ts': ['ST-WH350-G'],
+            'workhub-report-status-recovery.spec.ts': ['ST-WH350-G'],
+            'workhub-operation-mode-recovery.spec.ts': ['ST-WH350-H'],
+            'workhub-session-expiry-recovery.spec.ts': ['ST-WH350-I']
+          };
+          const realLocal = new Set(['workhub-travel-request.spec.ts',
+            'workhub-hidden-travel-request.spec.ts',
+            'workhub-report-persisted-failure.spec.ts', 'workhub-mcp-approval.spec.ts']);
+          const readBounded = (name, max) => {
+            const p = path.join(e.ST_PRIVATE, name);
+            if (!fs.lstatSync(p).isFile() || fs.statSync(p).size > max) throw Error('invalid');
+            return fs.readFileSync(p, 'utf8');
+          };
+          try {
+            if (e.GATE_OUTCOME === 'success' && e.SELECT_OUTCOME === 'success' &&
+                e.PREPARE_OUTCOME === 'success') {
+              const selected = readBounded('selected.txt', 8192).trim().split('\n');
+              if (!selected.length || selected.length > 40 ||
+                  new Set(selected).size !== selected.length ||
+                  selected.some(f => !/^e2e\/tests\/workhub-[a-z0-9-]+\.spec\.ts$/.test(f)))
+                throw Error('invalid');
+              const counts = new Map(selected.map(f => {
+                const name = path.basename(f);
+                return [name, { file: f, caseRefs: refs[name] || [],
+                  boundary: realLocal.has(name) ? 'local_server_candidate' : 'review_mock_boundary',
+                  passed: 0, failed: 0, skipped: 0, unverified: 0 }];
+              }));
+              result.files = [...counts.values()];
+              result.reason = 'isolation_or_execution_unverified';
+              if (readBounded('isolation.txt', 64).trim() !== 'loopback-only') throw Error('invalid');
+              result.isolation = 'loopback_only_preflight';
+              const report = JSON.parse(readBounded('report.json', 8 * 1024 * 1024));
+              if (!Array.isArray(report.suites) || !Array.isArray(report.errors)) throw Error('invalid');
+              let total = 0;
+              function visit(suite, depth) {
+                if (depth > 12 || !suite || typeof suite !== 'object') throw Error('invalid');
+                for (const spec of suite.specs || []) {
+                  const name = path.basename(spec.file || '');
+                  const c = counts.get(name);
+                  if (!c || !Array.isArray(spec.tests) || !spec.tests.length) throw Error('invalid');
+                  for (const t of spec.tests) {
+                    if (++total > 1000 || t.projectName !== 'desktop-chromium' ||
+                        !Array.isArray(t.results)) throw Error('invalid');
+                    const a = t.results;
+                    if (a.length === 1 && a[0].status === 'passed' &&
+                        t.expectedStatus === 'passed' && t.status === 'expected') c.passed++;
+                    else if (a.length === 1 && ['failed','timedOut'].includes(a[0].status)) c.failed++;
+                    else if (t.status === 'skipped' || (a.length === 1 && a[0].status === 'skipped')) c.skipped++;
+                    else c.unverified++;
+                  }
+                }
+                for (const child of suite.suites || []) visit(child, depth + 1);
+              }
+              for (const suite of report.suites) visit(suite, 0);
+              result.reason = 'incomplete_or_unverified_results';
+              if (result.files.some(f => f.failed > 0)) {
+                result.status = 'failed';
+                result.reason = 'selected_test_failure';
+              } else if (e.EXECUTE_OUTCOME === 'success' && total > 0 &&
+                  report.errors.length === 0 &&
+                  result.files.every(f => f.passed > 0 && !f.failed && !f.skipped && !f.unverified)) {
+                result.status = 'completed';
+                result.reason = 'selected_execution_passed';
+              }
+            }
+          } catch {
+            // A partial or malformed report must not become success.
+            result.status = 'blocked';
+            result.reason = 'missing_or_invalid_execution_evidence';
+          }
+          fs.writeFileSync(path.join(e.ST_EVIDENCE, 'result.json'), JSON.stringify(result, null, 2) + '\n', {mode: 0o600});
+          console.log('Local ST execution evidence:', result.status, result.reason);
+          if (result.status !== 'completed') process.exitCode = 1;
+          NODE
+
+      - name: Upload projected execution evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: workhub-local-st-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/workhub-st-evidence/result.json
+          if-no-files-found: error
+          retention-days: 7
