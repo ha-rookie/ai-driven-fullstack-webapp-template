@@ -35,9 +35,6 @@ jobs:
       ST_TARGET: ${{ inputs.target_sha }}
       ST_SUITE: ${{ inputs.suite }}
       ST_CONFIRM: ${{ inputs.confirmation }}
-      ST_PRIVATE: ${{ runner.temp }}/workhub-st-private
-      ST_EVIDENCE: ${{ runner.temp }}/workhub-st-evidence
-      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/workhub-st-browsers
       WRANGLER_SEND_METRICS: 'false'
       CLOUDFLARE_SEND_METRICS: 'false'
       DO_NOT_TRACK: '1'
@@ -47,6 +44,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Runner context is available at step scope, not jobs.env.
+          ST_PRIVATE="$RUNNER_TEMP/workhub-st-private"
+          ST_EVIDENCE="$RUNNER_TEMP/workhub-st-evidence"
+          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/workhub-st-browsers"
+          printf '%s\n' "ST_PRIVATE=$ST_PRIVATE" "ST_EVIDENCE=$ST_EVIDENCE" \
+            "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
           test "$GITHUB_EVENT_NAME" = workflow_dispatch
           test "$GITHUB_REF" = refs/heads/main
           test "$ST_CONFIRM" = RUN_LOCAL_ST
@@ -192,6 +195,8 @@ jobs:
           set -euo pipefail
           # No raw test logs, traces, screenshots, DB, session values, error
           # messages or test titles are published. Only fixed IDs and counts.
+          export ST_PRIVATE="$RUNNER_TEMP/workhub-st-private"
+          export ST_EVIDENCE="$RUNNER_TEMP/workhub-st-evidence"
           mkdir -m 700 "$ST_EVIDENCE"
           node <<'NODE'
           const fs = require('node:fs');
