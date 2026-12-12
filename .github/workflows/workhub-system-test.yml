@@ -11,10 +11,6 @@ permissions:
   actions: read
   issues: read
 
-concurrency:
-  group: workhub-local-system-test
-  cancel-in-progress: false
-
 jobs:
   local-st:
     if: >-
@@ -30,6 +26,11 @@ jobs:
       github.run_attempt == '1' &&
       github.event.changes.body.from == 'LOCAL_ST_PENDING approval=7645607763 target=0067ff00b1210809ecd3781f16d38ce91632407f suite=all-local' &&
       github.event.comment.body == 'RUN_LOCAL_ST approval=7645607763 target=0067ff00b1210809ecd3781f16d38ce91632407f suite=all-local'
+    # Job-level lock: unrelated edited comments skip the job and cannot
+    # replace a pending admitted request in the shared concurrency group.
+    concurrency:
+      group: workhub-local-system-test
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
