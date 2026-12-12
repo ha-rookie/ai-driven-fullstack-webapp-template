@@ -83,7 +83,8 @@ test("summary rejects arbitrary caller-defined filters and missing scope", async
 
 const configuredScope = "workhub-company";
 const fixtureTime = "2026-12-10T00:00:00.000Z";
-const scopedJobFixture = (role = "system_admin", state = "failed", leaseExpiresAt: string | null = null) => {
+const scopedJobFixture = (role = "system_admin", state = "failed", leaseExpiresAt: string | null = null,
+  fault: "none" | "missing-results" | "failed-result" | "duplicate-summary" | "read-error" | "empty" = "none") => {
   let jobReads = 0;
   let effects = 0;
   let auditWrites = 0;
@@ -104,10 +105,23 @@ const scopedJobFixture = (role = "system_admin", state = "failed", leaseExpiresA
           if (sql.includes("FROM scope_memberships")) return {
             scopeId: args[1], userId: "operator", role,
           };
-          if (sql.includes("FROM async_job_runs")) return row;
+          if (sql.includes("FROM async_job_runs")) {
+            if (fault === "read-error") throw new Error("private database diagnostic");
+            return fault === "empty" ? null : row;
+          }
           throw new Error("Unexpected query");
         },
-        async all() { return { results: [row] }; },
+        async all() {
+          if (fault === "read-error") throw new Error("private database diagnostic");
+          if (fault === "missing-results") return {};
+          if (fault === "failed-result") return { success: false, results: [] };
+          if (fault === "empty") return { success: true, results: [] };
+          if (sql.includes("GROUP BY state")) {
+            const count = { state: "failed", total: 1 };
+            return { results: fault === "duplicate-summary" ? [count, count] : [count] };
+          }
+          return { results: [row] };
+        },
         async run() { return { meta: { changes: 1 } }; },
       }; } };
     },
@@ -249,4 +263,45 @@ test("#430 scheduled occurrence source fails closed, is bounded and never access
   assert.equal((await f.call("", "GET", "?scopeId=foreign", configuredScope, read))?.status, 404);
   assert.equal((await scopedJobFixture("employee").call("", "GET", query, configuredScope, read))?.status, 403);
   assert.equal(reads, 0);
+});
+
+
+test("#430 Job observation distinguishes unavailable results from genuine empty results", async () => {
+  const query = "?scopeId=" + configuredScope;
+  for (const fault of ["missing-results", "failed-result", "read-error"] as const) {
+    const f = scopedJobFixture("system_admin", "failed", null, fault);
+    for (const path of ["/summary", ""]) {
+      const response = await f.call(path, "GET", query, configuredScope);
+      assert.equal(response?.status, 503);
+      const body = await response!.text();
+      assert.match(body, /job_operations_unavailable/u);
+      assert.doesNotMatch(body, /private database diagnostic/u);
+    }
+    assert.deepEqual(f.counts(), { jobReads: 2, effects: 0, auditWrites: 0 });
+  }
+  const duplicate = scopedJobFixture("system_admin", "failed", null, "duplicate-summary");
+  assert.equal((await duplicate.call("/summary", "GET", query, configuredScope))?.status, 503);
+  const empty = scopedJobFixture("system_admin", "failed", null, "empty");
+  const summary = await empty.call("/summary", "GET", query, configuredScope);
+  const list = await empty.call("", "GET", query, configuredScope);
+  assert.equal(summary?.status, 200);
+  assert.deepEqual((await summary!.json() as { counts: unknown }).counts, { failed: 0, deadLetter: 0 });
+  assert.equal(list?.status, 200);
+  assert.deepEqual((await list!.json() as { items: unknown }).items, []);
+});
+
+test("#430 Job retry lookup failure stops before audit or side effects", async () => {
+  const query = "?scopeId=" + configuredScope;
+  const f = scopedJobFixture("system_admin", "failed", null, "read-error");
+  for (const [path, method] of [["/job-1/retry/preview", "GET"], ["/job-1/retry", "POST"]]) {
+    const response = await f.call(path, method, query, configuredScope);
+    assert.equal(response?.status, 503);
+    const body = await response!.text();
+    assert.match(body, /job_operations_unavailable/u);
+    assert.doesNotMatch(body, /private database diagnostic/u);
+  }
+  assert.deepEqual(f.counts(), { jobReads: 2, effects: 0, auditWrites: 0 });
+  const empty = scopedJobFixture("system_admin", "failed", null, "empty");
+  assert.equal((await empty.call("/job-1/retry/preview", "GET", query, configuredScope))?.status, 404);
+  assert.deepEqual(empty.counts(), { jobReads: 1, effects: 0, auditWrites: 0 });
 });
