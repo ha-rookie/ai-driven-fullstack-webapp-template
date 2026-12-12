@@ -1,6 +1,6 @@
 name: WORKHUB Local System Test evidence
-# Initial approved request only. No deployment or arbitrary dispatch.
-run-name: ${{ github.event.comment.id == 7645767290 && 'Local ST approval 7645607763' || 'Ignored Local ST event' }}
+# One approved Security Center diagnostic only; initial Local ST request retired.
+run-name: ${{ github.event.comment.id == 7649851896 && 'Local ST approval 7649767704' || 'Ignored Local ST event' }}
 
 on:
   issue_comment:
@@ -18,14 +18,14 @@ jobs:
       github.event.issue.number == 694 &&
       github.event.issue.id == 5843167532 &&
       github.event.issue.pull_request == null &&
-      github.event.comment.id == 7645767290 &&
+      github.event.comment.id == 7649851896 &&
       github.event.comment.author_association == 'OWNER' &&
       github.event.comment.user.id == 104521513 &&
       github.actor_id == '104521513' &&
       github.event.sender.id == 104521513 &&
       github.run_attempt == '1' &&
-      github.event.changes.body.from == 'LOCAL_ST_PENDING approval=7645607763 target=0067ff00b1210809ecd3781f16d38ce91632407f suite=all-local' &&
-      github.event.comment.body == 'RUN_LOCAL_ST approval=7645607763 target=0067ff00b1210809ecd3781f16d38ce91632407f suite=all-local'
+      github.event.changes.body.from == 'LOCAL_ST_PENDING approval=7649767704 target=0067ff00b1210809ecd3781f16d38ce91632407f suite=security-center-only' &&
+      github.event.comment.body == 'RUN_LOCAL_ST approval=7649767704 target=0067ff00b1210809ecd3781f16d38ce91632407f suite=security-center-only'
     # Job-level lock: unrelated edited comments skip the job and cannot
     # replace a pending admitted request in the shared concurrency group.
     concurrency:
@@ -35,7 +35,7 @@ jobs:
     timeout-minutes: 30
     env:
       ST_TARGET: '0067ff00b1210809ecd3781f16d38ce91632407f'
-      ST_SUITE: all-local
+      ST_SUITE: security-center-only
       ST_CONFIRM: RUN_LOCAL_ST
       WRANGLER_SEND_METRICS: 'false'
       CLOUDFLARE_SEND_METRICS: 'false'
@@ -60,12 +60,12 @@ jobs:
           import json, os, subprocess, sys
           repo = "ha-rookie/ai-driven-fullstack-webapp-template"
           prefix = "repos/" + repo
-          request = 7645767290
-          approval = 7645607763
+          request = 7649851896
+          approval = 7649767704
           actor = 104521513
           app = 1144995
-          title = "Local ST approval 7645607763"
-          suffix = " approval=7645607763 target=0067ff00b1210809ecd3781f16d38ce91632407f suite=all-local"
+          title = "Local ST approval 7649767704"
+          suffix = " approval=7649767704 target=0067ff00b1210809ecd3781f16d38ce91632407f suite=security-center-only"
           pending, command = "LOCAL_ST_PENDING" + suffix, "RUN_LOCAL_ST" + suffix
 
           def require(value):
@@ -91,7 +91,7 @@ jobs:
               require(e["GITHUB_REF"] == "refs/heads/main" and e["GITHUB_REPOSITORY"] == repo)
               require(e["GITHUB_RUN_ATTEMPT"] == "1" and int(e["GITHUB_ACTOR_ID"]) == actor)
               require(e["ST_TARGET"] == "0067ff00b1210809ecd3781f16d38ce91632407f")
-              require(e["ST_SUITE"] == "all-local" and e["ST_CONFIRM"] == "RUN_LOCAL_ST")
+              require(e["ST_SUITE"] == "security-center-only" and e["ST_CONFIRM"] == "RUN_LOCAL_ST")
               with open(e["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
                   event = json.load(f)
               require(event["action"] == "edited")
@@ -105,15 +105,15 @@ jobs:
               require(ec["id"] == request and ec["user"]["id"] == actor)
               require(ec["author_association"] == "OWNER" and ec["body"] == command)
               require(event["changes"]["body"]["from"] == pending)
-              require(ec["created_at"] == "2026-12-12T05:51:43Z" and ec["updated_at"] > ec["created_at"])
+              require(ec["created_at"] == "2026-12-12T10:21:17Z" and ec["updated_at"] > ec["created_at"])
               live = get(prefix + "/issues/comments/" + str(request))
               owner_comment(live, request, 694)
               require(live["body"] == command and live["created_at"] == ec["created_at"])
               require(live["updated_at"] == ec["updated_at"])
               approved = get(prefix + "/issues/comments/" + str(approval))
               owner_comment(approved, approval, 597)
-              require(approved["created_at"] == approved["updated_at"] == "2026-12-12T05:41:32Z")
-              require(approved["body"].startswith("2026-12-12｜本人明示承認：#694の本人GitHub操作を廃止"))
+              require(approved["created_at"] == approved["updated_at"] == "2026-12-12T10:14:53Z")
+              require(approved["body"].startswith("2026-12-12｜本人明示承認：#694 Security Center最小診断契約7649724550"))
               current_issue = get(prefix + "/issues/694")
               require(current_issue["id"] == issue["id"] and current_issue["state"] == "open")
               require(not current_issue.get("pull_request"))
@@ -134,6 +134,11 @@ jobs:
               require(current["head_sha"] == e["GITHUB_SHA"] and current["head_branch"] == "main")
               require(current["actor"]["id"] == actor and current["triggering_actor"]["id"] == actor)
               require(isinstance(current["run_number"], int))
+              initial = [r for r in runs if r["id"] == 48959498438]
+              require(len(initial) == 1 and initial[0]["run_number"] < current["run_number"])
+              require(initial[0]["run_attempt"] == 1 and initial[0]["event"] == "issue_comment")
+              require(initial[0]["display_title"] == "Local ST approval 7645607763")
+              require(initial[0]["status"] == "completed" and initial[0]["conclusion"] == "failure")
               for r in runs:
                   require(r["workflow_id"] == 450718503 and isinstance(r["run_number"], int))
                   if r["id"] == current["id"]:
@@ -168,38 +173,11 @@ jobs:
           git checkout --detach "$ST_TARGET"
           test "$(git rev-parse HEAD)" = "$ST_TARGET"
           test -z "$(git status --porcelain)"
-          core=(
-            workhub-travel-request workhub-approval-delegation
-            workhub-not-found workhub-hidden-travel-request
-            workhub-approval-recovery workhub-search-unavailable-recovery
-            workhub-my-work-empty-recovery workhub-report-persisted-failure
-            workhub-report-status-recovery workhub-operation-mode-recovery
-            workhub-session-expiry-recovery
-          )
-          cross=(
-            workhub-home-personas workhub-app-launcher-mobile workhub-personalization
-            workhub-expenses workhub-people workhub-documents workhub-unified-search
-            workhub-notification-center workhub-announcements workhub-social
-            workhub-ask-cecil workhub-ask-cecil-l2 workhub-ask-cecil-l3
-            workhub-ask-cecil-escalation workhub-developer-guide
-            workhub-developer-reference workhub-showcase
-            workhub-operations-overview workhub-security-center
-            workhub-integration-status workhub-integration-populated
-            workhub-mcp-approval workhub-agent-approval workhub-agent-quota
-            workhub-ai-control
-          )
-          case "$ST_SUITE" in
-            local-core) selected=("${core[@]}") ;;
-            stage-cross) selected=("${cross[@]}") ;;
-            all-local) selected=("${core[@]}" "${cross[@]}") ;;
-            *) exit 1 ;;
-          esac
-          test "${#selected[@]}" -gt 0
-          for name in "${selected[@]}"; do
-            file="e2e/tests/$name.spec.ts"
-            test -f "$file"
-            printf '%s\n' "$file"
-          done > "$ST_PRIVATE/selected.txt"
+          test "$ST_SUITE" = security-center-only
+          file=e2e/tests/workhub-security-center.spec.ts
+          test -f "$file"
+          test "$(git hash-object "$file")" = 61ac1a971ea60782a92176c933d9db4576d2643c
+          printf '%s\n' "$file" > "$ST_PRIVATE/selected.txt"
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -261,7 +239,9 @@ jobs:
               grep -Eq "^CapBnd:[[:space:]]+0+$" /proc/self/status
               test "$(git rev-parse HEAD)" = 0067ff00b1210809ecd3781f16d38ce91632407f
               mapfile -t files < "$private/selected.txt"
-              test "${#files[@]}" -gt 0
+              test "${#files[@]}" -eq 1
+              test "${files[0]}" = e2e/tests/workhub-security-center.spec.ts
+              test "$(git hash-object "${files[0]}")" = 61ac1a971ea60782a92176c933d9db4576d2643c
               filters=()
               for file in "${files[@]}"; do
                 [[ "$file" =~ ^e2e/tests/workhub-[a-z0-9-]+\.spec\.ts$ ]]
@@ -293,13 +273,13 @@ jobs:
           const path = require('node:path');
           const e = process.env;
           const approved = '0067ff00b1210809ecd3781f16d38ce91632407f';
-          const knownSuite = ['local-core', 'stage-cross', 'all-local'].includes(e.ST_SUITE);
+          const knownSuite = e.ST_SUITE === 'security-center-only';
           const result = {
-            schemaVersion: 1,
+            schemaVersion: 2,
             runId: e.GITHUB_RUN_ID,
             runAttempt: e.GITHUB_RUN_ATTEMPT,
-            approvalCommentId: 7645607763,
-            requestCommentId: 7645767290,
+            approvalCommentId: 7649767704,
+            requestCommentId: 7649851896,
             workflowSha: e.GITHUB_SHA,
             targetSha: e.ST_TARGET === approved ? approved : null,
             suite: knownSuite ? e.ST_SUITE : null,
@@ -309,26 +289,15 @@ jobs:
             status: 'blocked',
             reason: 'preconditions_not_met',
             files: [],
+            failedCases: [],
+            diagnosticOnly: true,
             formalAcceptance: 'not_evaluated',
             limitations: ['physical_devices_not_run', 'preview_not_run',
               'provider_and_recovery_not_run', 'mock_results_not_server_acceptance']
           };
-          const refs = {
-            'workhub-travel-request.spec.ts': ['ST-WH2-05'],
-            'workhub-approval-delegation.spec.ts': ['ST-WH2-06'],
-            'workhub-not-found.spec.ts': ['ST-WH350-A'],
-            'workhub-hidden-travel-request.spec.ts': ['ST-WH350-B'],
-            'workhub-approval-recovery.spec.ts': ['ST-WH350-C', 'ST-WH350-D'],
-            'workhub-search-unavailable-recovery.spec.ts': ['ST-WH350-E'],
-            'workhub-my-work-empty-recovery.spec.ts': ['ST-WH350-F'],
-            'workhub-report-persisted-failure.spec.ts': ['ST-WH350-G'],
-            'workhub-report-status-recovery.spec.ts': ['ST-WH350-G'],
-            'workhub-operation-mode-recovery.spec.ts': ['ST-WH350-H'],
-            'workhub-session-expiry-recovery.spec.ts': ['ST-WH350-I']
-          };
-          const realLocal = new Set(['workhub-travel-request.spec.ts',
-            'workhub-hidden-travel-request.spec.ts',
-            'workhub-report-persisted-failure.spec.ts', 'workhub-mcp-approval.spec.ts']);
+          const selectedFile = 'e2e/tests/workhub-security-center.spec.ts';
+          const caseLines = [18,46,82,99,108,120,135,161,175,194,213,250,267,305,333,398,424,439,481,519,552,574,630,647,671,730,826];
+          const caseIds = new Map(caseLines.map((line, i) => [line, 'SC' + String(i + 1).padStart(2, '0')]));
           const readBounded = (name, max) => {
             const p = path.join(e.ST_PRIVATE, name);
             if (!fs.lstatSync(p).isFile() || fs.statSync(p).size > max) throw Error('invalid');
@@ -338,56 +307,59 @@ jobs:
             if (e.GATE_OUTCOME === 'success' && e.SELECT_OUTCOME === 'success' &&
                 e.PREPARE_OUTCOME === 'success') {
               const selected = readBounded('selected.txt', 8192).trim().split('\n');
-              if (!selected.length || selected.length > 40 ||
-                  new Set(selected).size !== selected.length ||
-                  selected.some(f => !/^e2e\/tests\/workhub-[a-z0-9-]+\.spec\.ts$/.test(f)))
-                throw Error('invalid');
-              const counts = new Map(selected.map(f => {
-                const name = path.basename(f);
-                return [name, { file: f, caseRefs: refs[name] || [],
-                  boundary: realLocal.has(name) ? 'local_server_candidate' : 'review_mock_boundary',
-                  passed: 0, failed: 0, skipped: 0, unverified: 0 }];
-              }));
-              result.files = [...counts.values()];
+              if (!knownSuite || selected.length !== 1 || selected[0] !== selectedFile) throw Error('invalid');
+              const counts = { file: selectedFile, caseRefs: [], boundary: 'review_mock_boundary',
+                passed: 0, failed: 0, skipped: 0, unverified: 0 };
+              const failures = [];
+              const seen = new Set();
               result.reason = 'isolation_or_execution_unverified';
               if (readBounded('isolation.txt', 64).trim() !== 'loopback-only') throw Error('invalid');
               result.isolation = 'loopback_only_preflight';
               const report = JSON.parse(readBounded('report.json', 8 * 1024 * 1024));
-              if (!Array.isArray(report.suites) || !Array.isArray(report.errors)) throw Error('invalid');
-              let total = 0;
+              if (!Array.isArray(report.suites) || !Array.isArray(report.errors) || report.errors.length)
+                throw Error('invalid');
               function visit(suite, depth) {
                 if (depth > 12 || !suite || typeof suite !== 'object') throw Error('invalid');
                 for (const spec of suite.specs || []) {
-                  const name = path.basename(spec.file || '');
-                  const c = counts.get(name);
-                  if (!c || !Array.isArray(spec.tests) || !spec.tests.length) throw Error('invalid');
-                  for (const t of spec.tests) {
-                    if (++total > 1000 || t.projectName !== 'desktop-chromium' ||
-                        !Array.isArray(t.results)) throw Error('invalid');
-                    const a = t.results;
-                    if (a.length === 1 && a[0].status === 'passed' &&
-                        t.expectedStatus === 'passed' && t.status === 'expected') c.passed++;
-                    else if (a.length === 1 && ['failed','timedOut'].includes(a[0].status)) c.failed++;
-                    else if (t.status === 'skipped' || (a.length === 1 && a[0].status === 'skipped')) c.skipped++;
-                    else c.unverified++;
-                  }
+                  const id = caseIds.get(spec.line);
+                  if (!['workhub-security-center.spec.ts', selectedFile].includes(spec.file) ||
+                      spec.column !== 1 || !id || seen.has(id) ||
+                      !Array.isArray(spec.tests) || spec.tests.length !== 1) throw Error('invalid');
+                  seen.add(id);
+                  const t = spec.tests[0];
+                  if (t.projectName !== 'desktop-chromium' || t.expectedStatus !== 'passed' ||
+                      !Array.isArray(t.results) || t.results.length !== 1 || t.results[0].retry !== 0)
+                    throw Error('invalid');
+                  const a = t.results[0];
+                  if (a.status === 'passed' && t.status === 'expected') counts.passed++;
+                  else if (['failed','timedOut'].includes(a.status) && t.status === 'unexpected') {
+                    counts.failed++;
+                    // Never interpret or emit error text. An assertion classification
+                    // requires a structured matcher result; otherwise remain unknown.
+                    const matcher = a.error?.matcherResult;
+                    const classification = a.status === 'timedOut' ? 'timeout' :
+                      matcher && typeof matcher === 'object' && matcher.pass === false &&
+                      typeof matcher.name === 'string' ? 'assertion' : 'unknown_failure';
+                    failures.push({caseId: id, classification});
+                  } else if (a.status === 'skipped') counts.skipped++;
+                  else counts.unverified++;
                 }
                 for (const child of suite.suites || []) visit(child, depth + 1);
               }
               for (const suite of report.suites) visit(suite, 0);
-              result.reason = 'incomplete_or_unverified_results';
-              if (result.files.some(f => f.failed > 0)) {
-                result.status = 'failed';
-                result.reason = 'selected_test_failure';
-              } else if (e.EXECUTE_OUTCOME === 'success' && total > 0 &&
-                  report.errors.length === 0 &&
-                  result.files.every(f => f.passed > 0 && !f.failed && !f.skipped && !f.unverified)) {
-                result.status = 'completed';
-                result.reason = 'selected_execution_passed';
-              }
+              if (seen.size !== 27 || counts.skipped || counts.unverified ||
+                  counts.passed + counts.failed !== 27) throw Error('invalid');
+              if ((counts.failed > 0 && e.EXECUTE_OUTCOME !== 'failure') ||
+                  (!counts.failed && e.EXECUTE_OUTCOME !== 'success')) throw Error('invalid');
+              result.files = [counts];
+              result.failedCases = failures.sort((a,b) => a.caseId.localeCompare(b.caseId));
+              result.status = counts.failed ? 'failed' : 'completed';
+              result.reason = counts.failed ? 'selected_test_failure' : 'not_reproduced';
             }
           } catch {
             // A partial or malformed report must not become success.
+            result.files = [];
+            result.failedCases = [];
             result.status = 'blocked';
             result.reason = 'missing_or_invalid_execution_evidence';
           }
