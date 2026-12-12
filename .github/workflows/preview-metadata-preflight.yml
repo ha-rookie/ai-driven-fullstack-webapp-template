@@ -1,0 +1,212 @@
+name: Preview metadata-only preflight
+# One fixed owner-approved read. No workflow_dispatch, remote apply or deployment.
+run-name: ${{ github.event.comment.id == 7651905994 && 'Preview metadata approval 7651889467' || 'Ignored Preview metadata event' }}
+
+on:
+  issue_comment:
+    types: [edited]
+
+permissions:
+  contents: read
+  issues: read
+  actions: read
+
+jobs:
+  metadata:
+    if: >-
+      github.repository_id == '1389582087' &&
+      github.event.issue.number == 694 &&
+      github.event.issue.id == 5843167532 &&
+      github.event.issue.pull_request == null &&
+      github.event.comment.id == 7651905994 &&
+      github.event.comment.author_association == 'OWNER' &&
+      github.event.comment.user.id == 104521513 &&
+      github.actor_id == '104521513' &&
+      github.event.sender.id == 104521513 &&
+      github.run_attempt == '1' &&
+      github.event.changes.body.from == 'PREVIEW_METADATA_PENDING approval=7651889467 target=8855801070813b03a8d886556a1607d49cd1b25c' &&
+      github.event.comment.body == 'RUN_PREVIEW_METADATA approval=7651889467 target=8855801070813b03a8d886556a1607d49cd1b25c'
+    concurrency:
+      group: preview-metadata-preflight-7651889467
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: preview
+    steps:
+      - name: Admit immutable owner request and candidate history
+        id: gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          repo = 'ha-rookie/ai-driven-fullstack-webapp-template'
+          prefix = 'repos/' + repo
+          target = '8855801070813b03a8d886556a1607d49cd1b25c'
+          tree = 'b36552c23a94716cab13f6a1d62a09ff45ffde1b'
+          request, approval, actor, app = 7651905994, 7651889467, 104521513, 1144995
+          title = 'Preview metadata approval 7651889467'
+          suffix = ' approval=7651889467 target=' + target
+          pending, command = 'PREVIEW_METADATA_PENDING' + suffix, 'RUN_PREVIEW_METADATA' + suffix
+          
+          def require(ok):
+              if not ok: raise ValueError('admission denied')
+          
+          def get(path):
+              raw = subprocess.check_output(['gh','api','--method','GET',path], timeout=20, stderr=subprocess.DEVNULL)
+              require(len(raw) <= 8*1024*1024)
+              return json.loads(raw)
+          
+          def owner(c, ident, issue):
+              require(c['id']==ident and c['user']['id']==actor and c['author_association']=='OWNER')
+              require(c['performed_via_github_app']['id']==app)
+              require(c['issue_url']=='https://api.github.com/'+prefix+'/issues/'+str(issue))
+          
+          def admit(e, event):
+              require(e['GITHUB_EVENT_NAME']=='issue_comment' and e['GITHUB_REF']=='refs/heads/main')
+              require(e['GITHUB_REPOSITORY']==repo and e['GITHUB_RUN_ATTEMPT']=='1' and int(e['GITHUB_ACTOR_ID'])==actor)
+              require(event['action']=='edited' and event['repository']['id']==1389582087 and event['repository']['full_name']==repo and event['repository']['default_branch']=='main')
+              require(event['sender']['id']==actor and event['issue']['number']==694 and event['issue']['id']==5843167532 and event['issue']['state']=='open' and not event['issue'].get('pull_request'))
+              c=event['comment']
+              require(c['id']==request and c['user']['id']==actor and c['author_association']=='OWNER' and c['body']==command)
+              require(event['changes']['body']['from']==pending and c['created_at']=='2026-12-12T12:51:52Z' and c['updated_at']>c['created_at'])
+              live=get(prefix+'/issues/comments/'+str(request))
+              owner(live,request,694)
+              require(live['body']==command and live['created_at']==c['created_at'] and live['updated_at']==c['updated_at'])
+              approved=get(prefix+'/issues/comments/'+str(approval))
+              owner(approved,approval,597)
+              require(approved['created_at']==approved['updated_at']=='2026-12-12T12:50:39Z' and approved['body'].startswith('2026-12-12｜本人明示承認：7651605278/Revision121'))
+              issue=get(prefix+'/issues/694')
+              require(issue['id']==5843167532 and issue['state']=='open' and not issue.get('pull_request'))
+              workflow=get(prefix+'/actions/workflows/preview-metadata-preflight.yml')
+              wid=workflow['id']
+              require(workflow['path']=='.github/workflows/preview-metadata-preflight.yml' and workflow['state']=='active')
+              history=get(prefix+'/actions/workflows/'+str(wid)+'/runs?per_page=100')
+              runs=history['workflow_runs']
+              require(isinstance(runs,list) and history['total_count']==len(runs) and len(runs)<=100 and len({r['id'] for r in runs})==len(runs))
+              matches=[r for r in runs if r['id']==int(e['GITHUB_RUN_ID'])]
+              require(len(matches)==1)
+              cur=matches[0]
+              require(cur['workflow_id']==wid and cur['run_attempt']==1 and cur['event']=='issue_comment' and cur['display_title']==title and cur['head_sha']==e['GITHUB_SHA'] and cur['head_branch']=='main')
+              require(cur['actor']['id']==actor and cur['triggering_actor']['id']==actor and isinstance(cur['run_number'],int))
+              for r in runs:
+                  require(r['workflow_id']==wid and isinstance(r['run_number'],int))
+                  if r['id']==cur['id']: continue
+                  require(r['run_number']!=cur['run_number'] and r['event']!='workflow_dispatch')
+                  if r['run_number']<cur['run_number']: require(r['display_title']!=title)
+              current=get(prefix+'/branches/main')
+              require(current['commit']['sha']==e['GITHUB_SHA'])
+              commit=get(prefix+'/commits/'+target)
+              require(commit['sha']==target and commit['commit']['tree']['sha']==tree)
+              listing=get(prefix+'/git/trees/'+tree+'?recursive=1')
+              require(listing['sha']==tree and listing['truncated'] is False)
+              names=sorted(x['path'].split('/')[-1] for x in listing['tree'] if x['type']=='blob' and re.fullmatch(r'migrations/[0-9]{4}_[A-Za-z0-9_-]+\.sql',x['path']))
+              require(len(names)==48 and all(n.startswith(f'{i+1:04d}_') for i,n in enumerate(names)))
+              return names
+          
+          try:
+              with open(os.environ['GITHUB_EVENT_PATH'],encoding='utf-8') as f: event=json.load(f)
+              names=admit(os.environ,event)
+              with open(os.path.join(os.environ['RUNNER_TEMP'],'preview-metadata-expected.json'),'x',encoding='utf-8') as f: json.dump(names,f)
+              print('Fixed approval, request, candidate and history admitted')
+          except Exception:
+              print('Preview metadata admission denied')
+              raise SystemExit(1)
+          PY
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Prepare fixed metadata projection and run offline tests
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          cat > "$RUNNER_TEMP/preview-metadata.mjs" <<'NODE'
+          import assert from 'node:assert/strict';
+          import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const DB_ID='f1ce1268-2be2-4a20-ab10-a94c32feee64';
+          const DB_NAME='ai-driven-webapp-template-preview';
+          const QUERY='SELECT name FROM d1_migrations ORDER BY id LIMIT 49';
+          const TARGET='8855801070813b03a8d886556a1607d49cd1b25c';
+          const FILE=/^[0-9]{4}_[A-Za-z0-9_-]+\.sql$/u;
+          const reasons=new Set(['candidate_migrations_invalid','migration_history_mismatch','credential_unavailable','metadata_transport_unavailable','metadata_access_unavailable','metadata_response_invalid','preview_identity_mismatch','migration_query_invalid']);
+          const deny=code=>{throw new Error(code)};
+          function project(applied, expected) {
+           if (!Array.isArray(expected)||expected.length!==48||expected.some((n,i)=>typeof n!=='string'||!FILE.test(n)||!n.startsWith(String(i+1).padStart(4,'0')+'_'))) deny('candidate_migrations_invalid');
+           if (!Array.isArray(applied)||applied.length>48||applied.some((n,i)=>typeof n!=='string'||n!==expected[i])) deny('migration_history_mismatch');
+           return {appliedCount:applied.length,pending:expected.slice(applied.length),pendingCount:expected.length-applied.length};
+          }
+          async function inspect({account,token,expected,fetcher=fetch}) {
+           if (!/^[0-9a-f]{32}$/u.test(account??'')||typeof token!=='string'||!token) deny('credential_unavailable');
+           project([],expected);
+           const base='https://api.cloudflare.com/client/v4/accounts/'+account+'/d1/database/'+DB_ID;
+           async function request(path,method,body){
+            let res;try{res=await fetcher(base+path,{method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),redirect:'error',signal:AbortSignal.timeout(10000)})}catch{deny('metadata_transport_unavailable')}
+            if(!res.ok)deny('metadata_access_unavailable');
+            let data;try{const reader=res.body.getReader();let total=0;const chunks=[];while(true){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>65536){await reader.cancel();deny('metadata_response_invalid')}chunks.push(Buffer.from(value))}data=JSON.parse(Buffer.concat(chunks).toString('utf8'))}catch{deny('metadata_response_invalid')}
+            if(data?.success!==true)deny('metadata_response_invalid');return data.result;
+           }
+           const db=await request('','GET');
+           if(db?.uuid!==DB_ID||db?.name!==DB_NAME)deny('preview_identity_mismatch');
+           const q=await request('/query','POST',{sql:QUERY});
+           if(!Array.isArray(q)||q.length!==1||q[0]?.success!==true||!Array.isArray(q[0].results)||q[0].meta?.changes!==0||(q[0].meta?.rows_written!==undefined&&q[0].meta.rows_written!==0)||(q[0].meta?.changed_db!==undefined&&q[0].meta.changed_db!==false))deny('migration_query_invalid');
+           if(q[0].results.some(row=>!row||Object.keys(row).length!==1||typeof row.name!=='string'))deny('migration_query_invalid');
+           return {databaseIdentity:'matched',...project(q[0].results.map(r=>r.name),expected),databaseSizeBytes:Number.isSafeInteger(db.file_size)&&db.file_size>=0?db.file_size:null,changes:0};
+          }
+          async function selfTest(){
+           const expected=Array.from({length:48},(_,i)=>String(i+1).padStart(4,'0')+'_fixture.sql');
+           let calls=[];const mock=(applied,options={})=>async(url,req)=>{calls.push({url,method:req.method,body:req.body});return new Response(JSON.stringify(req.method==='GET'?{success:true,result:{uuid:options.wrongId?'wrong':DB_ID,name:DB_NAME,file_size:100}}:{success:true,result:[{success:true,results:applied.map(name=>({name})),meta:{changes:options.changes??0,rows_written:options.rowsWritten??0,changed_db:options.changedDb??false}}]}),{status:options.httpFailure?403:200})};
+           const args={account:'a'.repeat(32),token:'mock-only',expected};
+           const run=(rows,options)=>inspect({...args,fetcher:mock(rows,options)});
+           assert.equal((await run(expected.slice(0,37))).pendingCount,11);
+           assert.equal((await run(expected)).pendingCount,0);
+           assert.equal((await run([])).pendingCount,48);
+           for(const rows of [[expected[1]],[expected[0],expected[0]],[...expected,'0049_extra.sql'],['unknown.sql']])await assert.rejects(run(rows),/migration_history_mismatch/);
+           await assert.rejects(run([], {wrongId:true}),/preview_identity_mismatch/);
+           await assert.rejects(run([], {changes:1}),/migration_query_invalid/);
+           await assert.rejects(run([], {httpFailure:true}),/metadata_access_unavailable/);
+           await assert.rejects(run([], {rowsWritten:1}),/migration_query_invalid/);
+           await assert.rejects(run([], {changedDb:true}),/migration_query_invalid/);
+           await assert.rejects(inspect({...args,fetcher:async()=>new Response('x'.repeat(65537))}),/metadata_response_invalid/);
+           await assert.rejects(inspect({...args,fetcher:async()=>{throw Error('sensitive mock failure')}}),/^Error: metadata_transport_unavailable$/);
+           assert(calls.every(c=>c.url==='https://api.cloudflare.com/client/v4/accounts/'+args.account+'/d1/database/'+DB_ID&&c.method==='GET'||c.url==='https://api.cloudflare.com/client/v4/accounts/'+args.account+'/d1/database/'+DB_ID+'/query'&&c.method==='POST'&&JSON.parse(c.body).sql===QUERY));
+           console.log('Offline metadata projection: 14 cases PASS');
+          }
+          if(process.argv.length===3&&process.argv[2]==='--self-test')await selfTest();
+          else if(process.argv.length===3&&process.argv[2]==='--read'){
+           const result={schemaVersion:1,environment:'preview',targetSha:TARGET,workflowSha:process.env.GITHUB_SHA,runId:process.env.GITHUB_RUN_ID,runAttempt:1,approvalId:7651889467,requestId:7651905994,metadataOnly:true,formalAcceptance:'not_evaluated',freeUsage:'unverified',authMode:'unverified',restorePoint:'unverified',fixtureStatus:'unverified',deploymentStatus:'unverified'};
+           try{
+            if(process.env.GITHUB_RUN_ATTEMPT!=='1'||!process.env.RUNNER_TEMP)deny('credential_unavailable');
+            const expected=JSON.parse(readFileSync(join(process.env.RUNNER_TEMP,'preview-metadata-expected.json'),'utf8'));
+            Object.assign(result,await inspect({account:process.env.CLOUDFLARE_ACCOUNT_ID,token:process.env.CLOUDFLARE_API_TOKEN,expected}),{status:'completed'});
+           }catch(e){result.status='blocked';result.reason=reasons.has(e?.message)?e.message:'metadata_unverified';process.exitCode=1;}
+           const dir=join(process.env.RUNNER_TEMP,'preview-metadata-evidence');
+           mkdirSync(dir);
+           writeFileSync(join(dir,'result.json'),JSON.stringify(result,null,2)+'\n',{flag:'wx'});
+           console.log('Preview metadata result: '+result.status+(result.reason?' '+result.reason:''));
+          }else{process.exitCode=1;}
+          NODE
+          node "$RUNNER_TEMP/preview-metadata.mjs" --self-test
+      - name: Read pinned Preview identity and migration names only
+        id: read
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_MIGRATION_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          node "$RUNNER_TEMP/preview-metadata.mjs" --read
+      - name: Upload allowlisted metadata result only
+        if: always() && steps.gate.outcome == 'success' && steps.read.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-metadata-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/preview-metadata-evidence/result.json
+          if-no-files-found: error
+          retention-days: 7
