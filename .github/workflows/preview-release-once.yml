@@ -1,5 +1,5 @@
 name: Conditional Preview release migration
-run-name: ${{ github.event.comment.id == 7652359830 && 'Preview release approval 7652301304' || 'Ignored Preview release event' }}
+run-name: ${{ github.event.comment.id == 7660199937 && 'Preview release approval 7660191561' || 'Ignored Preview release event' }}
 
 on:
   issue_comment:
@@ -17,14 +17,14 @@ jobs:
       github.event.issue.number == 632 &&
       github.event.issue.id == 5807165083 &&
       github.event.issue.pull_request == null &&
-      github.event.comment.id == 7652359830 &&
+      github.event.comment.id == 7660199937 &&
       github.event.comment.author_association == 'OWNER' &&
       github.event.comment.user.id == 104521513 &&
       github.actor_id == '104521513' &&
       github.event.sender.id == 104521513 &&
       github.run_attempt == '1' &&
-      github.event.changes.body.from == 'PREVIEW_RELEASE_PENDING approval=7652301304 target=8855801070813b03a8d886556a1607d49cd1b25c migrations=0038-0048' &&
-      github.event.comment.body == 'RUN_PREVIEW_RELEASE approval=7652301304 target=8855801070813b03a8d886556a1607d49cd1b25c migrations=0038-0048'
+      github.event.changes.body.from == 'PREVIEW_RELEASE_PENDING approval=7660191561 target=8855801070813b03a8d886556a1607d49cd1b25c migrations=0038-0048' &&
+      github.event.comment.body == 'RUN_PREVIEW_RELEASE approval=7660191561 target=8855801070813b03a8d886556a1607d49cd1b25c migrations=0038-0048'
     concurrency:
       group: preview-d1-migration
       cancel-in-progress: false
@@ -49,9 +49,9 @@ jobs:
           prefix = 'repos/' + repo
           target = '8855801070813b03a8d886556a1607d49cd1b25c'
           tree = 'b36552c23a94716cab13f6a1d62a09ff45ffde1b'
-          request, approval, actor, app = 7652359830, 7652301304, 104521513, 1144995
-          title = 'Preview release approval 7652301304'
-          suffix = ' approval=7652301304 target=' + target + ' migrations=0038-0048'
+          request, approval, actor, app = 7660199937, 7660191561, 104521513, 1144995
+          title = 'Preview release approval 7660191561'
+          suffix = ' approval=7660191561 target=' + target + ' migrations=0038-0048'
           pending, command = 'PREVIEW_RELEASE_PENDING' + suffix, 'RUN_PREVIEW_RELEASE' + suffix
           
           def require(ok):
@@ -74,13 +74,13 @@ jobs:
               require(event['sender']['id']==actor and event['issue']['number']==632 and event['issue']['id']==5807165083 and event['issue']['state']=='open' and not event['issue'].get('pull_request'))
               c=event['comment']
               require(c['id']==request and c['user']['id']==actor and c['author_association']=='OWNER' and c['body']==command)
-              require(event['changes']['body']['from']==pending and c['created_at']=='2026-12-12T13:24:17Z' and c['updated_at']>c['created_at'])
+              require(event['changes']['body']['from']==pending and c['created_at']=='2026-12-12T21:23:57Z' and c['updated_at']>c['created_at'])
               live=get(prefix+'/issues/comments/'+str(request))
               owner(live,request,632)
               require(live['body']==command and live['created_at']==c['created_at'] and live['updated_at']==c['updated_at'])
               approved=get(prefix+'/issues/comments/'+str(approval))
               owner(approved,approval,597)
-              require(approved['created_at']==approved['updated_at']=='2026-12-12T13:20:08Z' and approved['body'].startswith('2026-12-12｜本人明示承認：一括実行計画7652212779/Revision124'))
+              require(approved['created_at']==approved['updated_at']=='2026-12-12T21:23:25Z' and approved['body'].startswith('2026-12-13｜本人明示承認：証跡7656795363/Revision127'))
               issue=get(prefix+'/issues/632')
               require(issue['id']==5807165083 and issue['state']=='open' and not issue.get('pull_request'))
               workflow=get(prefix+'/actions/workflows/preview-release-once.yml')
@@ -94,6 +94,12 @@ jobs:
               cur=matches[0]
               require(cur['workflow_id']==wid and cur['run_attempt']==1 and cur['event']=='issue_comment' and cur['display_title']==title and cur['head_sha']==e['GITHUB_SHA'] and cur['head_branch']=='main')
               require(cur['actor']['id']==actor and cur['triggering_actor']['id']==actor and isinstance(cur['run_number'],int))
+              old=[r for r in runs if r['id']==48980322077]
+              require(len(old)==1 and old[0]['run_number']<cur['run_number'] and old[0]['run_attempt']==1 and old[0]['status']=='completed' and old[0]['conclusion']=='failure' and old[0]['display_title']=='Preview release approval 7652301304' and old[0]['head_sha']=='3d6507b9e9de232244c8ce23f42080ad60c0b001')
+              prior=get(prefix+'/actions/runs/48980322077/jobs?per_page=100')
+              require(prior['total_count']==len(prior['jobs'])==1 and prior['jobs'][0]['id']==150651410166)
+              skipped=[step for step in prior['jobs'][0]['steps'] if step['name']=='Recheck exact approved pending list and apply once']
+              require(len(skipped)==1 and skipped[0]['conclusion']=='skipped')
               for r in runs:
                   require(r['workflow_id']==wid and isinstance(r['run_number'],int))
                   if r['id']==cur['id']: continue
@@ -157,16 +163,20 @@ jobs:
           const ORIGIN='https://ai-driven-fullstack-webapp-template-preview.ha-rookie.workers.dev';
           const limits={requests:80000,rowsRead:4000000,rowsWritten:80000,totalStorage:4000000000,databaseSize:400000000};
           const nonnegative=n=>Number.isSafeInteger(n)&&n>=0;
-          const require=(v)=>{if(!v)throw Error('unverified')};
+          const require=(v,reason='unverified')=>{if(!v)throw Error(reason)};
+          const safeReasons=new Set(['unverified','credential_unavailable','transport_unavailable','http_authorization_denied','http_rate_limited','http_error','response_invalid','subscription_api_error','subscription_incomplete','workers_plan_not_listed','workers_plan_ambiguous','free_plan_not_confirmed','graphql_authorization_denied','graphql_schema_error','graphql_error','aggregate_missing_or_ambiguous','sampling_unverified','invalid_count','budget_exceeded']);
+          const reasonOf=e=>safeReasons.has(e?.message)?e.message:'unverified';
           function freePlan(d){
            const rows=d.result;
-           require(d.success===true&&Array.isArray(rows)&&rows.length<=100);
-           if(d.result_info)require(d.result_info.total_count===rows.length&&d.result_info.count===rows.length&&d.result_info.page===1);
-           require(rows.every(x=>x&&typeof x.rate_plan?.id==='string'));
+           require(d?.success===true,'subscription_api_error');
+           require(Array.isArray(rows)&&rows.length<=100,'subscription_incomplete');
+           if(d.result_info)require(d.result_info.total_count===rows.length&&d.result_info.count===rows.length&&d.result_info.page===1,'subscription_incomplete');
+           require(rows.every(x=>x&&typeof x.rate_plan?.id==='string'),'subscription_incomplete');
            const workers=rows.filter(x=>/workers/i.test(x.rate_plan.id+' '+(x.rate_plan.public_name??'')));
-           require(workers.length===1);
+           require(workers.length>0,'workers_plan_not_listed');
+           require(workers.length===1,'workers_plan_ambiguous');
            const w=workers[0];
-           require(w.rate_plan.public_name==='Workers Free'&&w.price===0&&['Provisioned','Paid'].includes(w.state));
+           require(w.rate_plan.public_name==='Workers Free'&&w.price===0&&['Provisioned','Paid'].includes(w.state),'free_plan_not_confirmed');
            return true;
           }
           function storage(d){
@@ -209,10 +219,15 @@ jobs:
            return {rowsRead:s.rowsRead,rowsWritten:s.rowsWritten};
           }
           function workerUsage(d){
-           const a=rows(d,'workersInvocationsAdaptive');
-           require(a.length>0&&a.length<10000&&a.every(x=>x.dimensions?.sampleInterval===1&&nonnegative(x.sum?.requests)));
-           const n=a.reduce((total,x)=>total+x.sum.requests,0);
-           require(nonnegative(n)&&n<limits.requests);
+           if(d?.errors&&(!Array.isArray(d.errors)||d.errors.length)){const errors=Array.isArray(d.errors)?d.errors:[];const msg=errors.map(e=>typeof e?.message==='string'?e.message:'').join(' ').slice(0,8192);require(false,/not authori[sz]ed|permission denied|forbidden|access denied/i.test(msg)?'graphql_authorization_denied':/cannot query field|unknown (argument|field|type)|validation error|variable .*type/i.test(msg)?'graphql_schema_error':'graphql_error')}
+           const accounts=d?.data?.viewer?.accounts;
+           require(Array.isArray(accounts)&&accounts.length===1,'aggregate_missing_or_ambiguous');
+           const a=accounts[0]?.workersInvocationsAdaptive;
+           require(Array.isArray(a)&&a.length===1,'aggregate_missing_or_ambiguous');
+           require(a[0]?.avg?.sampleInterval===1,'sampling_unverified');
+           const n=a[0]?.sum?.requests;
+           require(nonnegative(n),'invalid_count');
+           require(n<limits.requests,'budget_exceeded');
            return {requests:n};
           }
           function prefix(q,expected){
@@ -238,12 +253,16 @@ jobs:
            assert.equal(d1Usage(data('d1AnalyticsAdaptiveGroups',[{avg:{sampleInterval:1},sum:{rowsRead:2,rowsWritten:1}}])).rowsRead,2);
            assert.throws(()=>d1Usage(data('d1AnalyticsAdaptiveGroups',[{avg:{sampleInterval:2},sum:{rowsRead:2,rowsWritten:1}}])));
            assert.throws(()=>d1Usage(data('d1AnalyticsAdaptiveGroups',[])));
-           assert.equal(workerUsage(data('workersInvocationsAdaptive',[{dimensions:{sampleInterval:1},sum:{requests:1}}])).requests,1);
-           assert.throws(()=>workerUsage(data('workersInvocationsAdaptive',[{dimensions:{sampleInterval:2},sum:{requests:1}}])));
-           assert.throws(()=>workerUsage(data('workersInvocationsAdaptive',[])));
+           const row=(n,s=1)=>({avg:{sampleInterval:s},sum:{requests:n}}),wd=a=>data('workersInvocationsAdaptive',a);
+           assert.equal(workerUsage(wd([row(0)])).requests,0);
+           assert.equal(workerUsage(wd([row(79999)])).requests,79999);
+           for(const [d,reason] of [[wd([row(80000)]),'budget_exceeded'],[wd([row(1,2)]),'sampling_unverified'],[wd([]),'aggregate_missing_or_ambiguous'],[wd([row(1),row(2)]),'aggregate_missing_or_ambiguous'],[wd([{sum:{requests:1}}]),'sampling_unverified'],[wd([row(-1)]),'invalid_count'],[wd([row(1.5)]),'invalid_count'],[{errors:[{message:'Cannot query field private-value'}]},'graphql_schema_error'],[{errors:[{message:'permission denied private-value'}]},'graphql_authorization_denied'],[{errors:[{message:'private-value'}]},'graphql_error'],[{data:{viewer:{accounts:[]}}},'aggregate_missing_or_ambiguous'],[{data:{viewer:{accounts:[{},{}]}}},'aggregate_missing_or_ambiguous']])assert.throws(()=>workerUsage(d),e=>reasonOf(e)===reason);
+           assert.throws(()=>freePlan({success:true,result:[]}),e=>reasonOf(e)==='workers_plan_not_listed');
+           assert.throws(()=>freePlan({success:false}),e=>reasonOf(e)==='subscription_api_error');
+           assert.equal(reasonOf(Error('private-value')),'unverified');
            const q={success:true,result:[{success:true,meta:{changes:0},results:[{name:'a'}]}]};
            assert(prefix(q,['a']));assert.throws(()=>prefix(q,['b']));
-           console.log('Offline conditional gate: 18 assertions PASS');
+           console.log('Offline conditional gate: 32 assertions PASS');
           }
           const mode=process.argv[2];
           if(mode==='--self-test'){tests();process.exit(0)}
@@ -254,19 +273,19 @@ jobs:
           const db=base+'/d1/database/'+DB;
           const worker=base+'/workers/scripts/'+WORKER;
           async function request(url,token,body){
-           require(/^[0-9a-f]{32}$/u.test(account??'')&&typeof token==='string'&&token.length>0);
-           const r=await fetch(url,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),redirect:'error',signal:AbortSignal.timeout(10000)});
-           require(r.ok);
+           require(/^[0-9a-f]{32}$/u.test(account??'')&&typeof token==='string'&&token.length>0,'credential_unavailable');
+           let r;try{r=await fetch(url,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),redirect:'error',signal:AbortSignal.timeout(10000)})}catch{throw Error('transport_unavailable')}
+           require(r.ok,r.status===401||r.status===403?'http_authorization_denied':r.status===429?'http_rate_limited':'http_error');
            const reader=r.body.getReader(),chunks=[];let size=0;
-           while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>1048576){await reader.cancel();throw Error('unverified')}chunks.push(Buffer.from(value))}
-           return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+           while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>1048576){await reader.cancel();throw Error('response_invalid')}chunks.push(Buffer.from(value))}
+           try{return JSON.parse(Buffer.concat(chunks).toString('utf8'))}catch{throw Error('response_invalid')}
           }
           const expected=()=>JSON.parse(readFileSync(join(tmp,'preview-release-expected.json'),'utf8'));
           const evidenceDir=join(tmp,'preview-release-evidence');
-          const evidence={schemaVersion:1,targetSha:TARGET,workflowSha:process.env.GITHUB_SHA,runId:process.env.GITHUB_RUN_ID,runAttempt:1,approvalId:7652301304,requestId:7652359830,environment:'preview',checks:{},limits,formalAcceptance:'not_evaluated'};
+          const evidence={schemaVersion:1,targetSha:TARGET,workflowSha:process.env.GITHUB_SHA,runId:process.env.GITHUB_RUN_ID,runAttempt:1,approvalId:7660191561,requestId:7660199937,environment:'preview',checks:{},limits,formalAcceptance:'not_evaluated'};
           async function check(id,fn){
            try{const value=await fn();evidence.checks[id]={status:'verified',...((value&&typeof value==='object')?value:{})};return true}
-           catch{evidence.checks[id]={status:'unverified'};return false}
+           catch(e){const reason=reasonOf(e);evidence.checks[id]={status:reason==='budget_exceeded'?'blocked':'unverified',reason};return false}
           }
           if(mode==='--preflight'){
            let pass=true;
@@ -276,7 +295,7 @@ jobs:
            const end=new Date().toISOString(),day=end.slice(0,10),start=day+'T00:00:00.000Z';
            evidence.observedAt=end;
            const dq='query D1($accountTag:string!,$start:Date,$end:Date){viewer{accounts(filter:{accountTag:$accountTag}){d1AnalyticsAdaptiveGroups(limit:2,filter:{date_geq:$start,date_leq:$end}){sum{rowsRead rowsWritten} avg{sampleInterval}}}}}';
-           const wq='query Workers($accountTag:string!,$start:string!,$end:string!){viewer{accounts(filter:{accountTag:$accountTag}){workersInvocationsAdaptive(limit:10000,filter:{datetime_geq:$start,datetime_leq:$end}){sum{requests} dimensions{sampleInterval}}}}}';
+           const wq='query Workers($accountTag:string,$start:string,$end:string){viewer{accounts(filter:{accountTag:$accountTag}){workersInvocationsAdaptive(limit:2,filter:{datetime_geq:$start,datetime_lt:$end}){sum{requests} avg{sampleInterval}}}}}';
            await doCheck('d1DailyUsage',async()=>d1Usage(await request(root+'/graphql',workerToken,{query:dq,variables:{accountTag:account,start:day,end:day}})));
            await doCheck('workerDailyUsage',async()=>workerUsage(await request(root+'/graphql',workerToken,{query:wq,variables:{accountTag:account,start,end}})));
            await doCheck('previewIdentity',async()=>{const x=await request(db,d1Token);require(x.success===true&&x.result?.uuid===DB&&x.result?.name===DB_NAME)});
