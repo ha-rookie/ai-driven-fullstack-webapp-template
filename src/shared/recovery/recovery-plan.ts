@@ -95,6 +95,7 @@ const validSnapshot = (
     || !Array.isArray(raw.steps) || raw.steps.length > RECOVERY_STEPS.length - 1
     || !("postRestoreChecks" in raw)) return false;
   let previousAt = "";
+  const auditEventIds = new Set<string>();
   for (let i = 0; i < raw.steps.length; i++) {
     const entry: unknown = raw.steps[i];
     if (!object(entry) || entry.id !== RECOVERY_STEPS[i]?.id
@@ -104,6 +105,8 @@ const validSnapshot = (
       || (i > 0 && (raw.steps[i - 1] as Record<string, unknown>).result !== "PASSED")) {
       return false;
     }
+    if (auditEventIds.has(entry.auditEventId)) return false;
+    auditEventIds.add(entry.auditEventId);
     // Step 5 represents an approved Restore, not an implicit API capability.
     if (entry.id === "restore" && !id(entry.humanApprovalId)) return false;
     previousAt = entry.recordedAt;

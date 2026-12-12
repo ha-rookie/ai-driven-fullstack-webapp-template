@@ -290,3 +290,21 @@ test("#430 API Audit corruption stays unavailable, never reported as an authoriz
   assert.equal(view.recoveryPlan.resumeDecision, "BLOCKED");
   assert.equal(view.recoveryPlan.resumeExecutionAllowed, false);
 });
+
+
+test("#430 failed Restore remains an audited failure after restart without post-restore checks", async () => {
+  const fixture = durableFixture();
+  const args = await passUntil(fixture.db, 5, 4);
+  const recreated = durableFixture(fixture.rows);
+  const replay = await readLocalRecoveryDrill(argsFor(recreated.db), NOW);
+  assert.equal(replay?.steps[4]?.result, "FAILED");
+  assert.equal(replay?.postRestoreChecks, null);
+  const view = projectRecoveryCenter("test", NOW, makeReady(), replay);
+  assert.equal(view.recoveryPlan.evidenceSource, "verified-audit");
+  assert.equal(view.recoveryPlan.steps[4]?.state, "FAILED");
+  assert.equal(view.recoveryPlan.postRestore, "UNKNOWN");
+  assert.equal(view.recoveryPlan.resumeDecision, "BLOCKED");
+  assert.equal(view.recoveryPlan.resumeExecutionAllowed, false);
+  await assert.rejects(appendLocalRecoveryDrillStep(args,
+    { id: "data_integrity", result: "PASSED" }, when(5)), /terminal/u);
+});
