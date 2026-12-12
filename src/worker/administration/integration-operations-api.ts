@@ -96,6 +96,14 @@ const error = (requestId: string, status: number, code: string, message: string)
 const response = (payload: unknown): Response =>
   Response.json(payload, { headers: { "cache-control": "no-store" } });
 
+// Missing or explicitly unsuccessful D1 results are not an empty observation.
+const observedRows = <T>(result: { results: T[] }): T[] => {
+  if ((result as { success?: unknown }).success === false || !Array.isArray(result.results)) {
+    throw new Error("Integration observation unavailable");
+  }
+  return result.results;
+};
+
 const safeFailureCode = (value: string | null): string =>
   value !== null && safeFailureCodes.has(value) ? value : "other";
 
@@ -367,7 +375,7 @@ export const handleIntegrationOperationsApi = async (
           ORDER BY updated_at DESC, id DESC LIMIT ?
         `).bind(environment, ...incoming.args, FAILURE_PAGE_SIZE + 1).all<InboundFailureRow>(),
       ]);
-      const outbound = (outboxRows.results ?? []).map(row => {
+      const outbound = observedRows(outboxRows).map(row => {
         if (!OUTBOX_ID_PATTERN.test(row.id)
           || (row.status !== "retry_wait" && row.status !== "dead_letter")
           || !Number.isSafeInteger(row.attempt_count) || row.attempt_count < 0
@@ -381,7 +389,7 @@ export const handleIntegrationOperationsApi = async (
           providerKey: null,
         };
       });
-      const inbound = (inboundRows.results ?? []).map(row => {
+      const inbound = observedRows(inboundRows).map(row => {
         const safe = inboundFailureProjection(row);
         return {
           source: "inbound_webhook" as const, id: safe.receiptId,
@@ -429,7 +437,7 @@ export const handleIntegrationOperationsApi = async (
       if (cursor) args.push(cursor.updatedAt, cursor.updatedAt, cursor.id);
       args.push(FAILURE_PAGE_SIZE + 1);
       const result = await env.DB.prepare(sql).bind(...args).all<InboundFailureRow>();
-      const rows = result.results ?? [];
+      const rows = observedRows(result);
       if (rows.length > FAILURE_PAGE_SIZE + 1) throw new Error("Inbound failure page exceeds bound");
       const hasMore = rows.length > FAILURE_PAGE_SIZE;
       const items = rows.slice(0, FAILURE_PAGE_SIZE).map(inboundFailureProjection);
@@ -484,7 +492,7 @@ export const handleIntegrationOperationsApi = async (
         id: string; status: string; attempt_count: number;
         updated_at: string; failure_code: string | null;
       }>();
-      const rows = page.results ?? [];
+      const rows = observedRows(page);
       if (rows.length > FAILURE_PAGE_SIZE + 1) throw new Error("Outbox page exceeds limit");
       const hasMore = rows.length > FAILURE_PAGE_SIZE;
       const items = rows.slice(0, FAILURE_PAGE_SIZE).map((row) => {
@@ -604,7 +612,10 @@ export const handleIntegrationOperationsApi = async (
     let dueRetryWait = 0;
     let processing = 0;
     let oldestProcessingUpdatedAt: string | null = null;
-    for (const row of counts.results ?? []) {
+    const countStatuses = new Set<string>();
+    for (const row of observedRows(counts)) {
+      if (countStatuses.has(row.status)) throw new Error("Duplicate Outbox count");
+      countStatuses.add(row.status);
       if (!Number.isSafeInteger(row.total) || row.total < 0
         || !Number.isSafeInteger(row.eligible) || row.eligible < 0 || row.eligible > row.total) {
         throw new Error("Invalid Outbox count");
@@ -632,7 +643,8 @@ export const handleIntegrationOperationsApi = async (
     `).bind(environment, MAX_RECENT).all<{
       id: string; status: string; attempt_count: number; updated_at: string; failure_code: string | null;
     }>();
-    const items = (recent.results ?? []).map((row) => {
+    if (observedRows(recent).length > MAX_RECENT) throw new Error("Outbox sample exceeds limit");
+    const items = observedRows(recent).map((row) => {
       if ((row.status !== "retry_wait" && row.status !== "dead_letter")
         || typeof row.id !== "string" || row.id.length > 191
         || !Number.isSafeInteger(row.attempt_count) || row.attempt_count < 0
@@ -658,7 +670,8 @@ export const handleIntegrationOperationsApi = async (
       id: string; status: string; attempt_count: number; updated_at: string;
       available_at: string; failure_code: string | null;
     }>();
-    const attentionItems = (candidates.results ?? []).map((row) => {
+    if (observedRows(candidates).length > MAX_RECENT) throw new Error("Outbox candidates exceed limit");
+    const attentionItems = observedRows(candidates).map((row) => {
       if ((row.status !== "pending" && row.status !== "processing" && row.status !== "retry_wait")
         || !OUTBOX_ID_PATTERN.test(row.id) || !Number.isSafeInteger(row.attempt_count)
         || row.attempt_count < 0 || typeof row.updated_at !== "string"
@@ -682,7 +695,10 @@ export const handleIntegrationOperationsApi = async (
     `).bind(environment).all<{ status: string; latest_updated_at: string | null }>();
     let lastDeliveredUpdatedAt: string | null = null;
     let lastDeadLetterUpdatedAt: string | null = null;
-    for (const row of history.results ?? []) {
+    const historyStatuses = new Set<string>();
+    for (const row of observedRows(history)) {
+      if (historyStatuses.has(row.status)) throw new Error("Duplicate delivery history");
+      historyStatuses.add(row.status);
       if (!["delivered", "dead_letter"].includes(row.status)
         || typeof row.latest_updated_at !== "string"
         || row.latest_updated_at.length > 64
