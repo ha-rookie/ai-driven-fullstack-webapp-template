@@ -1,27 +1,15 @@
 name: WORKHUB Local System Test evidence
+# Initial approved request only. No deployment or arbitrary dispatch.
+run-name: ${{ github.event.comment.id == 7645767290 && 'Local ST approval 7645607763' || 'Ignored Local ST event' }}
 
 on:
-  workflow_dispatch:
-    inputs:
-      target_sha:
-        description: Approved immutable application commit (40 hex characters)
-        required: true
-        type: string
-      suite:
-        description: Approved Local scenario group (not physical or Preview ST)
-        required: true
-        type: choice
-        options:
-          - local-core
-          - stage-cross
-          - all-local
-      confirmation:
-        description: Type RUN_LOCAL_ST after separate owner approval
-        required: true
-        type: string
+  issue_comment:
+    types: [edited]
 
 permissions:
   contents: read
+  actions: read
+  issues: read
 
 concurrency:
   group: workhub-local-system-test
@@ -29,35 +17,136 @@ concurrency:
 
 jobs:
   local-st:
+    if: >-
+      github.repository_id == '1389582087' &&
+      github.event.issue.number == 694 &&
+      github.event.issue.id == 5843167532 &&
+      github.event.issue.pull_request == null &&
+      github.event.comment.id == 7645767290 &&
+      github.event.comment.author_association == 'OWNER' &&
+      github.event.comment.user.id == 104521513 &&
+      github.actor_id == '104521513' &&
+      github.event.sender.id == 104521513 &&
+      github.run_attempt == '1' &&
+      github.event.changes.body.from == 'LOCAL_ST_PENDING approval=7645607763 target=0067ff00b1210809ecd3781f16d38ce91632407f suite=all-local' &&
+      github.event.comment.body == 'RUN_LOCAL_ST approval=7645607763 target=0067ff00b1210809ecd3781f16d38ce91632407f suite=all-local'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      ST_TARGET: ${{ inputs.target_sha }}
-      ST_SUITE: ${{ inputs.suite }}
-      ST_CONFIRM: ${{ inputs.confirmation }}
+      ST_TARGET: '0067ff00b1210809ecd3781f16d38ce91632407f'
+      ST_SUITE: all-local
+      ST_CONFIRM: RUN_LOCAL_ST
       WRANGLER_SEND_METRICS: 'false'
       CLOUDFLARE_SEND_METRICS: 'false'
       DO_NOT_TRACK: '1'
     steps:
-      - name: Validate approved dispatch
+      - name: Validate reserved owner request and deny duplicate execution
         id: gate
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # Runner context is available at step scope, not jobs.env.
+          # The GitHub credential is read-only and scoped to this gate.
+          # Approval and request IDs are bound to this single Local operation;
+          # the owner credential does not independently identify human vs AI.
           ST_PRIVATE="$RUNNER_TEMP/workhub-st-private"
           ST_EVIDENCE="$RUNNER_TEMP/workhub-st-evidence"
           PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/workhub-st-browsers"
           printf '%s\n' "ST_PRIVATE=$ST_PRIVATE" "ST_EVIDENCE=$ST_EVIDENCE" \
             "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
-          test "$GITHUB_EVENT_NAME" = workflow_dispatch
-          test "$GITHUB_REF" = refs/heads/main
-          test "$ST_CONFIRM" = RUN_LOCAL_ST
-          # Only the current owner-approved candidate is eligible. New builds
-          # require an explicitly reviewed target change, not arbitrary refs.
-          [[ "$ST_TARGET" =~ ^[0-9a-f]{40}$ ]]
-          test "$ST_TARGET" = 0067ff00b1210809ecd3781f16d38ce91632407f
-          case "$ST_SUITE" in local-core|stage-cross|all-local) ;; *) exit 1 ;; esac
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          repo = "ha-rookie/ai-driven-fullstack-webapp-template"
+          prefix = "repos/" + repo
+          request = 7645767290
+          approval = 7645607763
+          actor = 104521513
+          app = 1144995
+          title = "Local ST approval 7645607763"
+          suffix = " approval=7645607763 target=0067ff00b1210809ecd3781f16d38ce91632407f suite=all-local"
+          pending, command = "LOCAL_ST_PENDING" + suffix, "RUN_LOCAL_ST" + suffix
+
+          def require(value):
+              if not value:
+                  raise ValueError("request not admitted")
+
+          def get(path):
+              raw = subprocess.check_output(
+                  ["gh", "api", "--method", "GET", path],
+                  timeout=30, stderr=subprocess.DEVNULL)
+              require(len(raw) <= 8 * 1024 * 1024)
+              return json.loads(raw)
+
+          def owner_comment(c, ident, issue):
+              require(c["id"] == ident and c["user"]["id"] == actor)
+              require(c["author_association"] == "OWNER")
+              require(c["performed_via_github_app"]["id"] == app)
+              require(c["issue_url"] == "https://api.github.com/" + prefix + "/issues/" + str(issue))
+
+          try:
+              e = os.environ
+              require(e["GITHUB_EVENT_NAME"] == "issue_comment")
+              require(e["GITHUB_REF"] == "refs/heads/main" and e["GITHUB_REPOSITORY"] == repo)
+              require(e["GITHUB_RUN_ATTEMPT"] == "1" and int(e["GITHUB_ACTOR_ID"]) == actor)
+              require(e["ST_TARGET"] == "0067ff00b1210809ecd3781f16d38ce91632407f")
+              require(e["ST_SUITE"] == "all-local" and e["ST_CONFIRM"] == "RUN_LOCAL_ST")
+              with open(e["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
+                  event = json.load(f)
+              require(event["action"] == "edited")
+              require(event["repository"]["id"] == 1389582087)
+              require(event["repository"]["full_name"] == repo and event["repository"]["default_branch"] == "main")
+              require(event["sender"]["id"] == actor)
+              issue = event["issue"]
+              require(issue["id"] == 5843167532 and issue["number"] == 694)
+              require(issue["state"] == "open" and not issue.get("pull_request"))
+              ec = event["comment"]
+              require(ec["id"] == request and ec["user"]["id"] == actor)
+              require(ec["author_association"] == "OWNER" and ec["body"] == command)
+              require(event["changes"]["body"]["from"] == pending)
+              require(ec["created_at"] == "2026-12-12T05:51:43Z" and ec["updated_at"] > ec["created_at"])
+              live = get(prefix + "/issues/comments/" + str(request))
+              owner_comment(live, request, 694)
+              require(live["body"] == command and live["created_at"] == ec["created_at"])
+              require(live["updated_at"] == ec["updated_at"])
+              approved = get(prefix + "/issues/comments/" + str(approval))
+              owner_comment(approved, approval, 597)
+              require(approved["created_at"] == approved["updated_at"] == "2026-12-12T05:41:32Z")
+              require(approved["body"].startswith("2026-12-12｜本人明示承認：#694の本人GitHub操作を廃止"))
+              current_issue = get(prefix + "/issues/694")
+              require(current_issue["id"] == issue["id"] and current_issue["state"] == "open")
+              require(not current_issue.get("pull_request"))
+              # No new ledger: use immutable workflow execution history.
+              # The shared concurrency group serializes admission. An earlier
+              # matching request (even failed/skipped/cancelled) consumes this
+              # one-time approval. Prior manual runs are conservatively denied.
+              # Incomplete history, missing current run or unknown fields stop.
+              history = get(prefix + "/actions/workflows/450718503/runs?per_page=100")
+              runs = history["workflow_runs"]
+              require(isinstance(runs, list) and history["total_count"] == len(runs) and len(runs) <= 100)
+              require(len({r["id"] for r in runs}) == len(runs))
+              matches = [r for r in runs if r["id"] == int(e["GITHUB_RUN_ID"])]
+              require(len(matches) == 1)
+              current = matches[0]
+              require(current["workflow_id"] == 450718503 and current["run_attempt"] == 1)
+              require(current["event"] == "issue_comment" and current["display_title"] == title)
+              require(current["head_sha"] == e["GITHUB_SHA"] and current["head_branch"] == "main")
+              require(current["actor"]["id"] == actor and current["triggering_actor"]["id"] == actor)
+              require(isinstance(current["run_number"], int))
+              for r in runs:
+                  require(r["workflow_id"] == 450718503 and isinstance(r["run_number"], int))
+                  if r["id"] == current["id"]:
+                      continue
+                  require(r["run_number"] != current["run_number"])
+                  if r["event"] == "workflow_dispatch":
+                      require(False)
+                  if r["run_number"] < current["run_number"]:
+                      require(r["display_title"] != title)
+              print("Reserved Local ST request admitted; no previous matching execution")
+          except Exception:
+              print("Local ST admission blocked: request, approval or history unverified", file=sys.stderr)
+              sys.exit(1)
+          PY
           mkdir -m 700 "$ST_PRIVATE"
           mkdir -m 700 "$ST_PRIVATE/home" "$ST_PRIVATE/tmp"
 
@@ -208,6 +297,8 @@ jobs:
             schemaVersion: 1,
             runId: e.GITHUB_RUN_ID,
             runAttempt: e.GITHUB_RUN_ATTEMPT,
+            approvalCommentId: 7645607763,
+            requestCommentId: 7645767290,
             workflowSha: e.GITHUB_SHA,
             targetSha: e.ST_TARGET === approved ? approved : null,
             suite: knownSuite ? e.ST_SUITE : null,
