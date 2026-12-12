@@ -328,7 +328,7 @@ export const handleJobOperationsApi = async (
         WHERE environment = ? AND state IN ('failed', 'dead_letter')
         GROUP BY state
       `).bind(environment).all<{ state: string; total: number }>();
-      if (result.success === false || !Array.isArray(result.results)) {
+      if (asRecord(result)?.success === false || !Array.isArray(result.results)) {
         throw new Error("Job summary result unavailable");
       }
       let failed = 0;
@@ -407,7 +407,7 @@ export const handleJobOperationsApi = async (
         LIMIT ?
       `).bind(...values).all<JobRow>();
 
-      if (result.success === false || !Array.isArray(result.results)) {
+      if (asRecord(result)?.success === false || !Array.isArray(result.results)) {
         throw new Error("Job list result unavailable");
       }
       const observedAt = Date.now();
