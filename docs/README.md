@@ -50,6 +50,7 @@ Worker HTTP Boundary / Composition
 | `instructions/README.md` | Full-stack固有Scoped Instructionsの選択方法と責務境界 |
 | `recipes/README.md` | DB/Auth/Recovery/Performance/Production等の繰り返し作業を安全に実行するRecipe索引 |
 | `RUNTIME_PRIMITIVES.md` | Clock / IdGenerator / Runtime Config / Environmentの最小共通境界 |
+| `JAPANESE_TEXT_NORMALIZATION.md` | 用途別日本語正規化・厳密整数・原文保持・検索/連携境界 |
 | `FEATURE_FLAGS.md` | environment別boolean Feature Flag、段階公開、server-side判定、Authorizationとの責務分離 |
 | `RUNTIME_EVIDENCE_STATUS.md` | Repository / CI / Preview / Production evidenceを分離したread-only Capability Status |
 | `OPERATION_MODE.md` | environment別の運用状態Store、version付き更新、取得不能時のfail-safe契約 |
