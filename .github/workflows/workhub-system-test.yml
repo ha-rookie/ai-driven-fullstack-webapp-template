@@ -1,6 +1,6 @@
 name: WORKHUB Local System Test evidence
-# One approved formal logical Local ST; both earlier requests retired.
-run-name: ${{ github.event.comment.id == 7660547878 && 'Local ST approval 7660529162' || 'Ignored Local ST event' }}
+# One approved failed-five Local reacceptance; all prior requests retired.
+run-name: ${{ github.event.comment.id == 7664499256 && 'Local ST approval 7664418675' || 'Ignored Local ST event' }}
 
 on:
   issue_comment:
@@ -18,14 +18,14 @@ jobs:
       github.event.issue.number == 694 &&
       github.event.issue.id == 5843167532 &&
       github.event.issue.pull_request == null &&
-      github.event.comment.id == 7660547878 &&
+      github.event.comment.id == 7664499256 &&
       github.event.comment.author_association == 'OWNER' &&
       github.event.comment.user.id == 104521513 &&
       github.actor_id == '104521513' &&
       github.event.sender.id == 104521513 &&
       github.run_attempt == '1' &&
-      github.event.changes.body.from == 'LOCAL_ST_PENDING approval=7660529162 target=8855801070813b03a8d886556a1607d49cd1b25c suite=formal-local-11' &&
-      github.event.comment.body == 'RUN_LOCAL_ST approval=7660529162 target=8855801070813b03a8d886556a1607d49cd1b25c suite=formal-local-11'
+      github.event.changes.body.from == 'LOCAL_ST_PENDING approval=7664418675 target=8855801070813b03a8d886556a1607d49cd1b25c suite=formal-local-failed-5' &&
+      github.event.comment.body == 'RUN_LOCAL_ST approval=7664418675 target=8855801070813b03a8d886556a1607d49cd1b25c suite=formal-local-failed-5'
     # Job-level lock: unrelated edited comments skip the job and cannot
     # replace a pending admitted request in the shared concurrency group.
     concurrency:
@@ -35,7 +35,7 @@ jobs:
     timeout-minutes: 30
     env:
       ST_TARGET: '8855801070813b03a8d886556a1607d49cd1b25c'
-      ST_SUITE: formal-local-11
+      ST_SUITE: formal-local-failed-5
       ST_CONFIRM: RUN_LOCAL_ST
       WRANGLER_SEND_METRICS: 'false'
       CLOUDFLARE_SEND_METRICS: 'false'
@@ -60,12 +60,12 @@ jobs:
           import json, os, subprocess, sys
           repo = "ha-rookie/ai-driven-fullstack-webapp-template"
           prefix = "repos/" + repo
-          request = 7660547878
-          approval = 7660529162
+          request = 7664499256
+          approval = 7664418675
           actor = 104521513
           app = 1144995
-          title = "Local ST approval 7660529162"
-          suffix = " approval=7660529162 target=8855801070813b03a8d886556a1607d49cd1b25c suite=formal-local-11"
+          title = "Local ST approval 7664418675"
+          suffix = " approval=7664418675 target=8855801070813b03a8d886556a1607d49cd1b25c suite=formal-local-failed-5"
           pending, command = "LOCAL_ST_PENDING" + suffix, "RUN_LOCAL_ST" + suffix
 
           def require(value):
@@ -91,7 +91,7 @@ jobs:
               require(e["GITHUB_REF"] == "refs/heads/main" and e["GITHUB_REPOSITORY"] == repo)
               require(e["GITHUB_RUN_ATTEMPT"] == "1" and int(e["GITHUB_ACTOR_ID"]) == actor)
               require(e["ST_TARGET"] == "8855801070813b03a8d886556a1607d49cd1b25c")
-              require(e["ST_SUITE"] == "formal-local-11" and e["ST_CONFIRM"] == "RUN_LOCAL_ST")
+              require(e["ST_SUITE"] == "formal-local-failed-5" and e["ST_CONFIRM"] == "RUN_LOCAL_ST")
               with open(e["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
                   event = json.load(f)
               require(event["action"] == "edited")
@@ -105,15 +105,15 @@ jobs:
               require(ec["id"] == request and ec["user"]["id"] == actor)
               require(ec["author_association"] == "OWNER" and ec["body"] == command)
               require(event["changes"]["body"]["from"] == pending)
-              require(ec["created_at"] == "2026-12-12T21:47:47Z" and ec["updated_at"] > ec["created_at"])
+              require(ec["created_at"] == "2026-12-13T02:36:08Z" and ec["updated_at"] > ec["created_at"])
               live = get(prefix + "/issues/comments/" + str(request))
               owner_comment(live, request, 694)
               require(live["body"] == command and live["created_at"] == ec["created_at"])
               require(live["updated_at"] == ec["updated_at"])
               approved = get(prefix + "/issues/comments/" + str(approval))
               owner_comment(approved, approval, 597)
-              require(approved["created_at"] == approved["updated_at"] == "2026-12-12T21:46:30Z")
-              require(approved["body"].startswith("2026-12-13｜本人明示承認：7660432731/7660440466/Revision129"))
+              require(approved["created_at"] == approved["updated_at"] == "2026-12-13T02:29:50Z")
+              require(approved["body"].startswith("2026-12-13｜本人明示承認：契約案7664377959/Revision133"))
               current_issue = get(prefix + "/issues/694")
               require(current_issue["id"] == issue["id"] and current_issue["state"] == "open")
               require(not current_issue.get("pull_request"))
@@ -143,6 +143,11 @@ jobs:
               require(len(diagnostic) == 1 and diagnostic[0]["run_number"] < current["run_number"])
               require(diagnostic[0]["run_attempt"] == 1 and diagnostic[0]["status"] == "completed" and diagnostic[0]["conclusion"] == "success")
               require(diagnostic[0]["display_title"] == "Local ST approval 7649767704")
+              formal = [r for r in runs if r["id"] == 49052876103]
+              require(len(formal) == 1 and formal[0]["run_number"] < current["run_number"])
+              require(formal[0]["run_attempt"] == 1 and formal[0]["event"] == "issue_comment")
+              require(formal[0]["display_title"] == "Local ST approval 7660529162")
+              require(formal[0]["status"] == "completed" and formal[0]["conclusion"] == "failure")
               require(get(prefix + "/branches/main")["commit"]["sha"] == e["GITHUB_SHA"])
               for r in runs:
                   require(r["workflow_id"] == 450718503 and isinstance(r["run_number"], int))
@@ -178,205 +183,239 @@ jobs:
           git checkout --detach "$ST_TARGET"
           test "$(git rev-parse HEAD)" = "$ST_TARGET"
           test -z "$(git status --porcelain)"
-          test "$ST_SUITE" = formal-local-11
+          test "$ST_SUITE" = formal-local-failed-5
           test "$(git hash-object e2e/tests/workhub-travel-request.spec.ts)" = f008cf65e373872389968d6d5f848c2c0ac8025b
           test "$(git hash-object e2e/tests/workhub-approval-delegation.spec.ts)" = e4638168fd3c19bbd30cd8fe54915b031fdcf79e
           test "$(git hash-object e2e/tests/workhub-not-found.spec.ts)" = 40b5c5b8a8784a130ecbb8ea26f0bf13440f4d55
           test "$(git hash-object e2e/tests/workhub-hidden-travel-request.spec.ts)" = 52c330bf6fbe756a879ee02dd3fb34ee7d0f5006
           test "$(git hash-object e2e/tests/workhub-report-persisted-failure.spec.ts)" = 5fa9837762932ab10b562ebb9f01bd34c78b2b66
           test "$(git hash-object e2e/tests/workhub-session-expiry-recovery.spec.ts)" = 75d4ce8974e549d3bfc3ebba5c01dcebeac54a63
-          printf '%s\n' e2e/tests/workhub-travel-request.spec.ts e2e/tests/workhub-approval-delegation.spec.ts e2e/tests/workhub-not-found.spec.ts e2e/tests/workhub-hidden-travel-request.spec.ts e2e/tests/workhub-report-persisted-failure.spec.ts e2e/tests/workhub-session-expiry-recovery.spec.ts > "$ST_PRIVATE/selected.txt"
+          # Reuse all successful historical case fingerprints from the unchanged candidate.
+          test "$(git rev-parse 1778c2650badb1f60d142f6c13f562d4d8e8d161:.github/workflows/workhub-system-test.yml)" = f4b35f1d3b55eb5b06a21e69fe8e65fbddfbebaa
           test ! -e e2e/tests/workhub-formal-local-st.spec.ts
           test ! -e .wrangler
           cat > e2e/tests/workhub-formal-local-st.spec.ts <<'FORMAL_SPEC'
           import { execFileSync } from "node:child_process";
+          import { existsSync, writeFileSync } from "node:fs";
+          import { resolve } from "node:path";
           import { randomUUID } from "node:crypto";
           import { expect, test, type Page, type Route } from "@playwright/test";
           
-          // Test-only companion. All work is inside a fresh, isolated Local D1.
-          test.describe.configure({timeout: 150_000});
-          const login = async (page: Page, persona: "aoi"|"ren"|"mei") => {
-            await page.context().clearCookies();
-            await page.goto("/");
+          // Only the five newly approved failed subcases; historical successful specs are not run.
+          test.describe.configure({timeout:150_000});
+          const ids=["ST-WH350-F","ST-WH350-C","ST-WH350-D","ST-WH350-H","ST-WH2-06"];
+          const id=process.env.ST_CASE ?? "";
+          const dir=process.env.ST_PRIVATE ?? "";
+          if(!ids.includes(id)||!dir)throw Error("invalid fixed case");
+          const obs={stage:"setup",kind:"setup",http:{} as Record<string,number>,counts:{} as Record<string,number>,flags:{} as Record<string,boolean>,codes:{} as Record<string,string>};
+          const flush=()=>writeFileSync(resolve(dir,"obs-"+id+".json"),JSON.stringify(obs),{mode:0o600});
+          const mark=(stage:string,kind:string)=>{obs.stage=stage;obs.kind=kind;flush()};
+          const http=(key:string,value:number)=>{obs.http[key]=value;flush()};
+          const count=(key:string,value:number)=>{obs.counts[key]=value;flush()};
+          const flag=(key:string,value:boolean)=>{obs.flags[key]=value;flush()};
+          const code=(key:string,value:unknown)=>{obs.codes[key]=["workflow_conflict","work_item_not_found","operation_read_only","workhub_business_error","authentication_required","csrf_failed","operation_mode_unavailable"].includes(String(value))?String(value):"other";flush()};
+          const literal=(value:string)=>{if(!/^[A-Za-z0-9_-]{1,128}$/u.test(value))throw Error("fixture id");return "'"+value+"'"};
+          type SqlResult={success:boolean;results:Record<string,unknown>[];meta:{changes?:number}};
+          const sql=(command:string):SqlResult=>{
+            if(!existsSync(".wrangler/state"))throw Error("local persistence missing");
+            const parsed=JSON.parse(execFileSync(process.execPath,["node_modules/wrangler/bin/wrangler.js","d1","execute","DB","--local","--persist-to",".wrangler/state","--json","--command",command],{cwd:process.cwd(),encoding:"utf8",stdio:["ignore","pipe","pipe"],timeout:45_000}));
+            if(!Array.isArray(parsed)||parsed.length!==1||parsed[0].success!==true||!Array.isArray(parsed[0].results))throw Error("local SQL unverified");
+            return parsed[0];
+          };
+          const one=(s:string)=>{const rows=sql(s).results;expect(rows.length).toBe(1);return rows[0]};
+          const n=(s:string)=>{const value=Number(one(s).n);if(!Number.isSafeInteger(value)||value<0)throw Error("invalid count");return value};
+          const changed=(s:string)=>{const v=sql(s).meta?.changes;count("sql_changes",typeof v==="number"?v:-1);expect(v).toBe(1)};
+          const get=async(page:Page,path:string,key="read")=>{
+            // Keep the real Secure session cookie inside Chromium; do not use Node APIRequestContext.
+            const r=await page.evaluate(async p=>{
+              const response=await fetch(p,{credentials:"same-origin",cache:"no-store"});
+              return {status:response.status,body:await response.json().catch(()=>null)};
+            },path);
+            http(key,r.status);expect(r.status).toBe(200);return r.body;
+          };
+          const login=async(page:Page,persona:"aoi"|"ren"|"mei")=>{
+            mark("fixture_identity","fixture");
+            const query="SELECT COUNT(*) AS n FROM application_sessions WHERE user_id="+literal("workhub-demo-"+persona);
+            const before=n(query);
+            await page.context().clearCookies();await page.goto("/");
             await page.getByRole("textbox",{name:"ユーザーID",exact:true}).fill(persona);
             await page.getByLabel("パスワード",{exact:true}).fill("Workhub-Demo-2026!");
             await page.getByRole("button",{name:"ログイン",exact:true}).click();
-            await expect(page.getByRole("heading",{name:new RegExp({aoi:"Aoi Employee",ren:"Ren Manager",mei:"Mei Accounting"}[persona],"u")})).toBeVisible();
+            await expect(page.getByRole("heading",{level:1,name:new RegExp({aoi:"Aoi Employee",ren:"Ren Manager",mei:"Mei Accounting"}[persona],"u")})).toBeVisible();
+            const after=n(query);count("session_delta",after-before);expect(after-before).toBe(1);
+            // The login's new session row proves that the CLI and browser server see the same Local D1.
+            flag("same_db",true);
+            await get(page,"/api/auth/me","auth");
           };
-          const sql = (command:string) => {
-            execFileSync(process.execPath,["node_modules/wrangler/bin/wrangler.js","d1","execute","DB","--local","--command",command],{cwd:process.cwd(),stdio:"pipe",timeout:45000});
-          };
-          const literal = (value:string) => {
-            if(!/^[A-Za-z0-9_-]{1,128}$/u.test(value))throw Error("unexpected fixture ID");
-            return "'"+value+"'";
-          };
-          const read = async (page:Page,path:string) => {
-            const r=await page.request.get(path);
-            expect(r.status()).toBe(200);
-            return await r.json();
-          };
-          const purpose = () => "Formal Local ST "+randomUUID();
-          const submit = async (page:Page,label:string) => {
+          const purpose=()=>"Formal Local ST "+randomUUID();
+          const submit=async(page:Page,label:string)=>{
+            mark("submit_fixture","setup");
             await page.getByLabel("行先").selectOption({label:"Tokyo Office (TOKYO)"});
-            await page.getByLabel("開始日").fill("2026-10-20");
-            await page.getByLabel("終了日").fill("2026-10-21");
+            await page.getByLabel("開始日").fill("2026-10-20");await page.getByLabel("終了日").fill("2026-10-21");
             await page.getByLabel("目的",{exact:true}).fill(label);
             await page.getByRole("button",{name:"出張申請を提出"}).click();
             await expect(page.getByText("出張申請を提出しました。",{exact:true})).toBeVisible();
           };
-          type Work = {request:{id:string;purpose:string},workflow:{id:string;version:number},workItem:{version:number;assigneePrincipal:string}};
-          const getWork = async (page:Page,label:string):Promise<Work> => {
-            const items=(await read(page,"/api/workhub/my-work")).items as Work[];
-            const row=items.find(x=>x.request.purpose===label);
-            expect(row).toBeTruthy();
-            return row!;
+          type Work={request:{id:string;purpose:string},workflow:{id:string;version:number},workItem:{version:number;assigneePrincipal:string}};
+          const getWork=async(page:Page,label:string):Promise<Work>=>{
+            const items=(await get(page,"/api/workhub/my-work")).items as Work[];
+            const row=items.find(x=>x.request.purpose===label);expect(row).toBeTruthy();return row!;
           };
-          const task = (page:Page,label:string) => page.getByRole("article",{name:label+"の出張承認タスク"});
-          const observe = (page:Page) => {
-            const counts={posts:0,reads:0};
-            page.on("request",r=>{const p=new URL(r.url()).pathname;if(p.startsWith("/api/workhub/")&&r.method()==="POST")counts.posts++;if(p==="/api/workhub/my-work"&&r.method()==="GET")counts.reads++});
-            return counts;
+          const task=(page:Page,label:string)=>page.getByRole("article",{name:label+"の出張承認タスク"});
+          const approve=(page:Page,label:string)=>task(page,label).getByRole("button",{name:label+"：承認する",exact:true});
+          const observe=(page:Page)=>{
+            const c={posts:0,reads:0};
+            page.on("request",r=>{const p=new URL(r.url()).pathname;if(p.startsWith("/api/workhub/")&&r.method()==="POST")c.posts++;if(r.method()==="GET"&&p.startsWith("/api/workhub/"))c.reads++});
+            return c;
           };
-          type FaultTable = "workflow_work_items"|"transactional_notifications"|"search_index_documents";
-          // Return the actual Worker/D1 response, not a synthetic status/body.
-          // Rename is limited to the disposable local fixture; restore in finally.
-          const faultOnce = async (page:Page,pattern:string,table:FaultTable) => {
-            let armed=true, observed=0;
-            await page.route(pattern,async (route:Route)=>{
-              if(!armed||route.request().method()!=="GET")return route.continue();
+          const transitions=(row:Work)=>n("SELECT COUNT(*) AS n FROM workflow_transitions WHERE environment='local' AND workflow_instance_id="+literal(row.workflow.id));
+          const finish=()=>mark("complete","complete");
+          type FaultTable="workflow_work_items"|"transactional_notifications";
+          const tableExists=(name:string)=>n("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name="+literal(name));
+          // Keep real Worker responses; temporarily rename only the fixed table in a disposable fixture.
+          const faultOnce=async(page:Page,pattern:string,table:FaultTable,allowed:()=>boolean=()=>true)=>{
+            let armed=true,done=false,settle:(v:boolean)=>void=()=>{};
+            const finished=new Promise<boolean>(r=>{settle=r});
+            await page.route(pattern,async(route:Route)=>{
+              if(!armed||route.request().method()!=="GET"||!allowed())return route.continue();
               armed=false;
               const temp="formal_st_fault_"+table;
+              let renamed=false;
               try{
-                sql("ALTER TABLE "+table+" RENAME TO "+temp);
+                mark("fault_injection","fixture");
+                expect(tableExists(table)).toBe(1);expect(tableExists(temp)).toBe(0);
+                sql("ALTER TABLE "+table+" RENAME TO "+temp);renamed=true;
                 let response;
                 try{
-                  response=await route.fetch({maxRetries:0,maxRedirects:0});
-                  observed=response.status();
-                }finally{sql("ALTER TABLE "+temp+" RENAME TO "+table)}
-                await route.fulfill({response});
-              }catch(e){await route.abort();throw e}
+                  expect(tableExists(table)).toBe(0);expect(tableExists(temp)).toBe(1);flag("fault_applied",true);
+                  mark("fault_http","transport");
+                  response=await route.fetch({maxRetries:0,maxRedirects:0});http("fault",response.status());
+                }finally{
+                  if(renamed){sql("ALTER TABLE "+temp+" RENAME TO "+table);expect(tableExists(table)).toBe(1);expect(tableExists(temp)).toBe(0);flag("restored",true)}
+                }
+                await route.fulfill({response});done=true;settle(true);
+              }catch{flag("fault_error",true);done=true;settle(false);await route.abort().catch(()=>{})}
             });
-            return {status:()=>observed};
+            return {wait:()=>finished,done:()=>done};
           };
-          test("ST-WH350-F real empty versus unavailable",async({page})=>{
-            await login(page,"ren");
+          test("ST-WH350-F",async({page})=>{
+            mark("setup","setup");await login(page,"ren");
             const work=page.getByRole("region",{name:"今日の仕事"});
-            expect((await read(page,"/api/workhub/my-work")).items).toEqual([]);
+            mark("baseline","setup");
+            expect((await get(page,"/api/workhub/my-work")).items).toEqual([]);
             await expect(work.locator(".workhub-summary-count")).toHaveText("0");
-            const count=observe(page);
-            const fault=await faultOnce(page,"**/api/workhub/my-work","workflow_work_items");
-            await page.reload();
+            const c=observe(page),fault=await faultOnce(page,"**/api/workhub/my-work","workflow_work_items");
+            mark("fault_trigger","fixture");await page.reload();expect(await fault.wait()).toBe(true);
+            mark("fault_behavior","expectation");expect(obs.http.fault).toBeGreaterThanOrEqual(500);
             await expect(work.getByRole("alert")).toContainText("0件とは限りません");
-            expect(fault.status()).toBeGreaterThanOrEqual(500);
             await expect(work.locator(".workhub-summary-count")).toHaveText("—");
             await expect(work.locator(".workhub-my-work-empty")).toHaveCount(0);
-            await work.getByRole("button",{name:"再読み込み"}).click();
+            mark("recovery","expectation");await work.getByRole("button",{name:"再読み込み"}).click();
             await expect(work.locator(".workhub-summary-count")).toHaveText("0");
             await expect(work.getByRole("alert")).toHaveCount(0);
             await expect(work.getByRole("heading",{name:"今日対応すること"})).toBeFocused();
-            expect((await read(page,"/api/workhub/my-work")).items).toEqual([]);
-            expect(count.posts).toBe(0);
+            expect((await get(page,"/api/workhub/my-work","recovery")).items).toEqual([]);
+            count("posts",c.posts);count("gets",c.reads);expect(c.posts).toBe(0);
+            flag("integrity",true);finish();
           });
-          test("ST-WH350-C real stale version",async({page})=>{
-            const label=purpose();await login(page,"aoi");await submit(page,label);await login(page,"ren");
-            const row=await getWork(page,label);
-            await expect(task(page,label)).toBeVisible();
-            // Advance the authoritative workflow version while the browser retains its old view.
-            sql("UPDATE workflow_instances SET version=version+1 WHERE id="+literal(row.workflow.id)+" AND environment='local'");
-            const current=await getWork(page,label);
-            expect(current.workflow.version).toBe(row.workflow.version+1);
-            const count=observe(page);
-            const response=page.waitForResponse(r=>r.url().endsWith("/api/workhub/workflows/"+row.workflow.id+"/approve")&&r.request().method()==="POST");
-            await task(page,label).getByRole("button",{name:"承認する"}).click();
-            expect((await response).status()).toBe(409);
+          test("ST-WH350-C",async({page})=>{
+            mark("setup","setup");const label=purpose();await login(page,"aoi");await submit(page,label);await login(page,"ren");
+            mark("baseline","setup");const row=await getWork(page,label);await expect(task(page,label)).toBeVisible();
+            const t=transitions(row),where=" WHERE id="+literal(row.workflow.id)+" AND environment='local'";
+            const v=row.workflow.version;expect(Number.isSafeInteger(v)).toBe(true);
+            mark("sql_change","fixture");expect(one("SELECT version FROM workflow_instances"+where).version).toBe(v);
+            changed("UPDATE workflow_instances SET version=version+1"+where+" AND version="+v);
+            mark("sql_readback","fixture");expect(one("SELECT version FROM workflow_instances"+where).version).toBe(v+1);
+            const current=await getWork(page,label);expect(current.workflow.version).toBe(v+1);flag("sql_readback",true);
+            const c=observe(page);
+            const pending=page.waitForResponse(r=>r.url().endsWith("/api/workhub/workflows/"+row.workflow.id+"/approve")&&r.request().method()==="POST");
+            mark("approval_response","expectation");await approve(page,label).click();const r=await pending;http("mutation",r.status());
+            const sent=r.request().postDataJSON();expect(sent.expectedInstanceVersion).toBe(v);expect(sent.expectedWorkItemVersion).toBe(row.workItem.version);flag("stale_payload",true);
+            const body=await r.json().catch(()=>null);code("mutation",body?.error?.code);expect(r.status()).toBe(409);expect(body?.error?.code).toBe("workflow_conflict");
+            mark("recovery","expectation");
             await expect(page.getByText("承認タスクは別の操作で更新されました。最新の一覧を取得しました。内容を確認してください。")).toBeVisible();
-            expect(count.posts).toBe(1);expect(count.reads).toBeGreaterThanOrEqual(1);
-            const after=await getWork(page,label);
-            expect(after.workflow.version).toBe(current.workflow.version);
-            expect(after.workItem.version).toBe(row.workItem.version);
+            await expect(page.getByRole("heading",{name:"今日対応すること"})).toBeFocused();
+            count("posts",c.posts);count("gets",c.reads);expect(c.posts).toBe(1);expect(c.reads).toBeGreaterThanOrEqual(1);
+            const after=await getWork(page,label);expect(after.workflow.version).toBe(current.workflow.version);expect(after.workItem.version).toBe(row.workItem.version);expect(transitions(row)).toBe(t);
+            flag("integrity",true);finish();
           });
-          test("ST-WH350-D real approval with notification read failure",async({page})=>{
-            const label=purpose();await login(page,"aoi");await submit(page,label);await login(page,"ren");
-            const row=await getWork(page,label);
-            const count=observe(page);
-            const fault=await faultOnce(page,"**/api/workhub/notifications","transactional_notifications");
-            const response=page.waitForResponse(r=>r.url().endsWith("/api/workhub/workflows/"+row.workflow.id+"/approve")&&r.request().method()==="POST");
-            await task(page,label).getByRole("button",{name:"承認する"}).click();
-            expect((await response).status()).toBe(200);
+          test("ST-WH350-D",async({page})=>{
+            mark("setup","setup");const label=purpose();await login(page,"aoi");await submit(page,label);await login(page,"ren");
+            mark("baseline","setup");const row=await getWork(page,label);await expect(task(page,label)).toBeVisible();
+            const notifications=page.locator("#workhub-notifications");
+            await expect(notifications.getByText("通知を確認しています…")).toHaveCount(0);
+            await expect(notifications.getByRole("alert")).toHaveCount(0);
+            const baseline=transitions(row),c=observe(page);let committed=false;
+            const fault=await faultOnce(page,"**/api/workhub/notifications","transactional_notifications",()=>committed);
+            // Pass through the real approval exactly once. Arm the read fault only after its actual 200.
+            await page.route("**/api/workhub/workflows/*/approve",async route=>{
+              const response=await route.fetch({maxRetries:0,maxRedirects:0});http("mutation",response.status());committed=response.status()===200;await route.fulfill({response});
+            });
+            await page.route("**/api/workhub/notifications/unread-count",async route=>{if(committed&&!fault.done())await fault.wait();return route.continue()});
+            const pending=page.waitForResponse(r=>r.url().endsWith("/api/workhub/workflows/"+row.workflow.id+"/approve")&&r.request().method()==="POST");
+            mark("approval_response","expectation");await approve(page,label).click();const r=await pending;http("mutation",r.status());expect(r.status()).toBe(200);
+            expect(await fault.wait()).toBe(true);
+            mark("fault_behavior","expectation");expect(obs.http.fault).toBeGreaterThanOrEqual(500);
             await expect(page.getByText("承認は完了しました。ただし通知を取得できません。操作を繰り返さず、通知を再読み込みしてください。")).toBeVisible();
-            expect(fault.status()).toBeGreaterThanOrEqual(500);
-            await expect(task(page,label)).toHaveCount(0);
-            const n=page.locator("#workhub-notifications");
-            await expect(n.getByRole("alert")).toContainText("0件とは限りません");
-            await n.getByRole("button",{name:"通知を再読み込み"}).click();
-            await expect(n.getByRole("alert")).toHaveCount(0);
-            expect(count.posts).toBe(1);
-            await login(page,"aoi");
-            const actual=await read(page,"/api/workhub/travel-requests/"+row.request.id);
-            expect(actual.workflow.state).toBe("completed");
+            await expect(task(page,label)).toHaveCount(0);await expect(notifications.getByRole("alert")).toContainText("0件とは限りません");
+            mark("recovery","expectation");await notifications.getByRole("button",{name:"通知を再読み込み"}).click();await expect(notifications.getByRole("alert")).toHaveCount(0);
+            await get(page,"/api/workhub/notifications","recovery");count("posts",c.posts);count("gets",c.reads);expect(c.posts).toBe(1);
+            await page.unroute("**/api/workhub/notifications");await page.unroute("**/api/workhub/notifications/unread-count");
+            await login(page,"aoi");mark("integrity","expectation");const actual=await get(page,"/api/workhub/travel-requests/"+encodeURIComponent(row.request.id));expect(actual.workflow.state).toBe("completed");expect(transitions(row)).toBe(baseline+1);
+            flag("integrity",true);finish();
           });
-          test("ST-WH350-E real search read failure",async({page})=>{
-            await login(page,"aoi");
-            const search=page.getByRole("search"),query=search.getByRole("textbox",{name:"WORKHUBを検索"}),results=page.getByRole("region",{name:"検索結果",exact:true});
-            const label="unmatched-"+randomUUID();
-            await query.fill(label);
-            await search.getByRole("combobox",{name:"検索カテゴリ"}).selectOption("requests");
-            const count=observe(page);
-            await search.getByRole("button",{name:"検索",exact:true}).click();
-            await expect(results.getByText("まだ、この条件では見つかりませんでした。")).toBeVisible();
-            const fault=await faultOnce(page,"**/api/workhub/search?**","search_index_documents");
-            await search.getByRole("button",{name:"検索",exact:true}).click();
-            await expect(results.getByRole("alert")).toContainText("0件とは限りません");
-            expect(fault.status()).toBeGreaterThanOrEqual(500);
-            await expect(results.getByText("まだ、この条件では見つかりませんでした。")).toHaveCount(0);
-            await results.getByRole("button",{name:"再検索"}).click();
-            await expect(results.getByRole("alert")).toHaveCount(0);
-            await expect(results.getByText("まだ、この条件では見つかりませんでした。")).toBeVisible();
-            await expect(query).toHaveValue(label);
-            expect(count.posts).toBe(0);
-          });
-          test("ST-WH350-H real read-only rejection",async({page})=>{
-            await login(page,"aoi");
-            const before=(await read(page,"/api/workhub/travel-requests")).items.length;
+          test("ST-WH350-H",async({page})=>{
+            mark("setup","setup");await login(page,"aoi");mark("baseline","setup");
+            const snapshot=(items:any[])=>items.map(x=>[x.id,x.version,x.status].join(":")).sort();
+            const before=snapshot((await get(page,"/api/workhub/travel-requests")).items);
             await page.getByLabel("行先").selectOption({label:"Tokyo Office (TOKYO)"});
             await page.getByLabel("開始日").fill("2026-10-20");await page.getByLabel("終了日").fill("2026-10-21");
             const label=purpose();await page.getByLabel("目的",{exact:true}).fill(label);
-            const count=observe(page);
-            sql("UPDATE operation_modes SET mode='read-only',version=version+1 WHERE environment='local'");
+            const c=observe(page),where=" WHERE environment='local'";
+            const prior=one("SELECT mode,version FROM operation_modes"+where),version=Number(prior.version);
+            expect(prior.mode).toBe("normal");expect(Number.isSafeInteger(version)).toBe(true);
+            mark("sql_change","fixture");let mutated=false;
             try{
-              const response=page.waitForResponse(r=>r.url().endsWith("/api/workhub/travel-requests")&&r.request().method()==="POST");
-              const button=page.getByRole("button",{name:"出張申請を提出"});await button.click();
-              const actual=await response;expect(actual.status()).toBe(503);expect((await actual.json()).error.code).toBe("operation_read_only");
-              const notice=page.getByRole("alert",{name:"業務の運用状態"});
-              await expect(notice).toContainText("読み取り専用モード");
-              await expect(button).toBeDisabled();await expect(page.getByLabel("目的",{exact:true})).toHaveValue(label);
-              expect((await page.request.get("/api/workhub/offices")).status()).toBe(200);
-              expect((await read(page,"/api/workhub/travel-requests")).items.length).toBe(before);
-              expect(count.posts).toBe(1);
-            }finally{sql("UPDATE operation_modes SET mode='normal',version=version+1 WHERE environment='local'")}
+              changed("UPDATE operation_modes SET mode='read-only',version=version+1"+where+" AND mode='normal' AND version="+version);mutated=true;
+              mark("sql_readback","fixture");const active=one("SELECT mode,version FROM operation_modes"+where);expect(active.mode).toBe("read-only");expect(active.version).toBe(version+1);flag("sql_readback",true);
+              const pending=page.waitForResponse(r=>r.url().endsWith("/api/workhub/travel-requests")&&r.request().method()==="POST");
+              mark("mutation_response","expectation");const button=page.getByRole("button",{name:"出張申請を提出"});await button.click();const r=await pending;http("mutation",r.status());const body=await r.json().catch(()=>null);code("mutation",body?.error?.code);
+              expect(r.status()).toBe(503);expect(body?.error?.code).toBe("operation_read_only");
+              await expect(page.getByRole("alert",{name:"業務の運用状態"})).toContainText("読み取り専用モード");await expect(button).toBeDisabled();await expect(page.getByLabel("目的",{exact:true})).toHaveValue(label);
+              mark("integrity","expectation");await get(page,"/api/workhub/offices","recovery");expect(snapshot((await get(page,"/api/workhub/travel-requests")).items)).toEqual(before);
+              count("posts",c.posts);count("gets",c.reads);expect(c.posts).toBe(1);flag("integrity",true);
+            }finally{
+              if(mutated){
+                try{const r=sql("UPDATE operation_modes SET mode='normal',version=version+1"+where+" AND mode='read-only' AND version="+(version+1));count("restore_changes",Number(r.meta?.changes??-1));expect(r.meta?.changes).toBe(1);const restored=one("SELECT mode,version FROM operation_modes"+where);expect(restored.mode).toBe("normal");expect(restored.version).toBe(version+2);flag("restored",true)}
+                catch{mark("cleanup","fixture");throw Error("local restore unverified")}
+              }
+            }
+            finish();
           });
-          test("ST-WH2-06 real expired delegation",async({page})=>{
-            const label=purpose();await login(page,"aoi");await submit(page,label);await login(page,"ren");
-            const row=await getWork(page,label);
+          test("ST-WH2-06",async({page})=>{
+            mark("setup","setup");const label=purpose();await login(page,"aoi");await submit(page,label);await login(page,"ren");
+            mark("baseline","setup");const row=await getWork(page,label),baseline=transitions(row);
             const enable=page.getByRole("button",{name:"Meiへ24時間委任する"}),revoke=page.getByRole("button",{name:"代理承認を取り消す"});
-            await expect(enable.or(revoke)).toBeVisible();
-            if(await revoke.isVisible()){await revoke.click();await expect(enable).toBeVisible()}
-            await enable.click();await expect(revoke).toBeVisible();
-            const grant=(await read(page,"/api/workhub/approval-delegation")).grant;
+            await expect(enable.or(revoke)).toBeVisible();if(await revoke.isVisible()){await revoke.click();await expect(enable).toBeVisible()}
+            await enable.click();await expect(revoke).toBeVisible();const grant=(await get(page,"/api/workhub/approval-delegation")).grant;
             expect(Date.parse(grant.validUntil)-Date.parse(grant.validFrom)).toBe(86400000);
-            await login(page,"mei");expect((await getWork(page,label)).workItem.assigneePrincipal).toBe("workhub-demo-ren");
-            sql("UPDATE workhub_travel_delegations SET valid_from='2000-01-01T00:00:00.000Z',valid_until='2000-01-02T00:00:00.000Z' WHERE environment='local' AND delegator_id='workhub-demo-ren' AND delegate_id='workhub-demo-mei'");
-            const after=(await read(page,"/api/workhub/my-work")).items as Work[];
-            expect(after.some(x=>x.request.purpose===label)).toBe(false);
-            const status=await page.evaluate(async r=>{
-              const csrf=await fetch("/api/auth/csrf").then(x=>x.json());
+            await login(page,"mei");mark("baseline","setup");expect((await getWork(page,label)).workItem.assigneePrincipal).toBe("workhub-demo-ren");
+            const where=" WHERE environment='local' AND delegator_id='workhub-demo-ren' AND delegate_id='workhub-demo-mei' AND resource_type='workhub.travel_request' AND step_key='manager_approval'";
+            mark("sql_change","fixture");expect(one("SELECT valid_until FROM workhub_travel_delegations"+where).valid_until).toBe(grant.validUntil);
+            changed("UPDATE workhub_travel_delegations SET valid_from='2000-01-01T00:00:00.000Z',valid_until='2000-01-02T00:00:00.000Z'"+where+" AND revoked_at IS NULL");
+            mark("sql_readback","fixture");expect(one("SELECT valid_until FROM workhub_travel_delegations"+where).valid_until).toBe("2000-01-02T00:00:00.000Z");expect((await get(page,"/api/workhub/approval-delegation")).grant.validUntil).toBe("2000-01-02T00:00:00.000Z");flag("sql_readback",true);
+            mark("expired_visibility","expectation");expect(((await get(page,"/api/workhub/my-work")).items as Work[]).some(x=>x.request.purpose===label)).toBe(false);
+            const c=observe(page);mark("mutation_response","expectation");
+            const response=await page.evaluate(async r=>{
+              const proof=await fetch("/api/auth/csrf",{credentials:"same-origin"});
+              if(!proof.ok)return {csrf:proof.status,status:0,code:null};
+              const csrf=await proof.json();
               const response=await fetch("/api/workhub/workflows/"+encodeURIComponent(r.workflow.id)+"/approve",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json","x-csrf-token":csrf.csrfToken},body:JSON.stringify({expectedInstanceVersion:r.workflow.version,expectedWorkItemVersion:r.workItem.version})});
-              return response.status;
+              const body=await response.json().catch(()=>null);return {csrf:proof.status,status:response.status,code:body?.error?.code};
             },row);
-            expect(status).toBe(404);
-            await login(page,"ren");
-            const still=await getWork(page,label);
-            expect(still.workflow.version).toBe(row.workflow.version);expect(still.workItem.version).toBe(row.workItem.version);
+            http("csrf",response.csrf);if(response.csrf!==200){mark("csrf_precondition","fixture");throw Error("csrf unverified")}
+            http("mutation",response.status);code("mutation",response.code);expect(response.status).toBe(404);expect(response.code).toBe("work_item_not_found");count("posts",c.posts);expect(c.posts).toBe(1);
+            await login(page,"ren");mark("integrity","expectation");const after=await getWork(page,label);expect(after.workflow.version).toBe(row.workflow.version);expect(after.workItem.version).toBe(row.workItem.version);expect(transitions(row)).toBe(baseline);flag("integrity",true);finish();
           });
           FORMAL_SPEC
           test -z "$(git diff --name-only HEAD)"
@@ -440,31 +479,31 @@ jobs:
               grep -Eq "^CapEff:[[:space:]]+0+$" /proc/self/status
               grep -Eq "^CapBnd:[[:space:]]+0+$" /proc/self/status
               test "$(git rev-parse HEAD)" = 8855801070813b03a8d886556a1607d49cd1b25c
-              mapfile -t files < "$private/selected.txt"
-              test "${#files[@]}" -eq 6
               test ! -e .wrangler
               test -f e2e/tests/workhub-formal-local-st.spec.ts
-              filters=()
-              for file in "${files[@]}"; do
-                [[ "$file" =~ ^e2e/tests/workhub-[a-z0-9-]+\.spec\.ts$ ]]
-                test -f "$file"
-                filters+=("${file%.spec.ts}\.spec\.ts$")
-              done
               printf "%s\n" loopback-only > "$private/isolation.txt"
-              set +e
-              PLAYWRIGHT_JSON_OUTPUT_FILE="$private/report-fault.json" node_modules/.bin/playwright test --project=desktop-chromium --workers=1 --retries=0 --trace=off --reporter=json "workhub-formal-local-st\.spec\.ts$"
-              first=$?
-              set -e
-              # First fixture is disposable, but retain it privately until the runner exits.
-              test ! -e "$private/phase-one-state"
-              if test -e .wrangler; then mv .wrangler "$private/phase-one-state"; fi
-              test ! -e .wrangler
-              set +e
-              PLAYWRIGHT_JSON_OUTPUT_FILE="$private/report-existing.json" node_modules/.bin/playwright test --project=desktop-chromium --workers=1 --retries=0 --trace=off --reporter=json "${filters[@]}"
-              second=$?
-              set -e
-              printf "%s\n%s\n" "$first" "$second" > "$private/exit-status.txt"
-              test "$first" -eq 0 && test "$second" -eq 0
+              export ST_PRIVATE="$private"
+              all=0
+              for case_id in ST-WH350-F ST-WH350-C ST-WH350-D ST-WH350-H ST-WH2-06; do
+                test ! -e .wrangler
+                test ! -e "$private/fixture-$case_id"
+                export ST_CASE="$case_id"
+                set +e
+                PLAYWRIGHT_JSON_OUTPUT_FILE="$private/report-$case_id.json" node_modules/.bin/playwright test --project=desktop-chromium --workers=1 --retries=0 --trace=off --reporter=json --grep "$case_id$" "workhub-formal-local-st\.spec\.ts$"
+                rc=$?
+                set -e
+                printf "%s\n" "$rc" > "$private/exit-$case_id.txt"
+                # Never reuse state across cases; no DB leaves this isolated runner.
+                if test -d .wrangler; then
+                  mv .wrangler "$private/fixture-$case_id"
+                  test ! -e .wrangler
+                  printf "%s\n" retired > "$private/retired-$case_id.txt"
+                else
+                  all=1
+                fi
+                if test "$rc" -ne 0; then all=1; fi
+              done
+              exit "$all"
             ' bash "$ST_PRIVATE" > "$ST_PRIVATE/execution.log" 2>&1
 
       - name: Project bounded non-sensitive evidence
@@ -484,70 +523,53 @@ jobs:
           mkdir -m 700 "$ST_EVIDENCE"
           node <<'NODE'
           const fs=require('node:fs'),path=require('node:path');
-          const e=process.env, approved='8855801070813b03a8d886556a1607d49cd1b25c';
-          const specs=[["workhub-travel-request.spec.ts","f008cf65e373872389968d6d5f848c2c0ac8025b",[[22,"ST-WH2-05"],[150,"ST-WH2-05"]]],["workhub-approval-delegation.spec.ts","e4638168fd3c19bbd30cd8fe54915b031fdcf79e",[[24,"ST-WH2-06"],[102,"ST-WH2-06"]]],["workhub-not-found.spec.ts","40b5c5b8a8784a130ecbb8ea26f0bf13440f4d55",[[3,"ST-WH350-A"],[32,"ST-WH350-A"],[47,"ST-WH350-A"]]],["workhub-hidden-travel-request.spec.ts","52c330bf6fbe756a879ee02dd3fb34ee7d0f5006",[[5,"ST-WH350-B"]]],["workhub-report-persisted-failure.spec.ts","5fa9837762932ab10b562ebb9f01bd34c78b2b66",[[52,"ST-WH350-G"]]],["workhub-session-expiry-recovery.spec.ts","75d4ce8974e549d3bfc3ebba5c01dcebeac54a63",[[3,"ST-WH350-I"],[47,"ST-WH350-I"]]]];
-          const faultTitles=[
-           ['ST-WH350-F real empty versus unavailable','ST-WH350-F'],
-           ['ST-WH350-C real stale version','ST-WH350-C'],
-           ['ST-WH350-D real approval with notification read failure','ST-WH350-D'],
-           ['ST-WH350-E real search read failure','ST-WH350-E'],
-           ['ST-WH350-H real read-only rejection','ST-WH350-H'],
-           ['ST-WH2-06 real expired delegation','ST-WH2-06']
-          ];
-          const descriptions={'ST-WH2-05':'submit return resubmit approve expense and ownership','ST-WH2-06':'delegation grant proxy revoke expiry and response loss','ST-WH350-A':'unknown route no protected API and safe home','ST-WH350-B':'hidden and missing resource indistinguishable','ST-WH350-C':'real version conflict and GET without replay','ST-WH350-D':'real approval success independent of notification read failure','ST-WH350-E':'real search outage not zero and recovery GET','ST-WH350-F':'real empty distinct from D1 failure and GET recovery','ST-WH350-G':'persisted failed report independent of approval and authorization','ST-WH350-H':'real read-only guard denies mutation and allows GET','ST-WH350-I':'real session loss and CSRF preflight no replay'};
-          const result={schemaVersion:3,runId:e.GITHUB_RUN_ID,runAttempt:e.GITHUB_RUN_ATTEMPT,approvalCommentId:7660529162,requestCommentId:7660547878,workflowSha:e.GITHUB_SHA,targetSha:e.ST_TARGET===approved?approved:null,suite:e.ST_SUITE==='formal-local-11'?e.ST_SUITE:null,environment:'isolated-local',project:'desktop-chromium',isolation:'unverified',status:'blocked',reason:'preconditions_not_met',logicalCases:[],subcases:[],formalAcceptance:'local_logical_only',limitations:['physical_devices_not_run','preview_not_run','external_provider_and_recovery_not_run','report_generation_not_implemented','A_I_physical_assistive_technology_not_run','I_403_contrast_browser_injected','06_response_loss_transport_injected']};
-          const expected=new Map();
-          for(const [file,blob,mappings] of specs)for(const [line,id] of mappings)expected.set(file+':'+line,{caseId:id,source:file,line,phase:'existing'});
-          for(const [title,id] of faultTitles)expected.set('workhub-formal-local-st.spec.ts:'+title,{caseId:id,source:'workhub-formal-local-st.spec.ts',phase:'fault',testId:title.split(' ').slice(1).join('_')});
-          const observations=new Map();
-          const readBounded=(name,max)=>{const p=path.join(e.ST_PRIVATE,name);if(!fs.lstatSync(p).isFile()||fs.statSync(p).size>max)throw Error('invalid');return fs.readFileSync(p,'utf8')};
-          const classification=a=>a.status==='timedOut'?'timeout':a.error?.matcherResult?.pass===false?'assertion':'unknown_failure';
-          function project(report,phase,exitCode){
-           if(!Array.isArray(report.suites)||!Array.isArray(report.errors)||report.errors.length)throw Error('invalid');
-           const local=new Map();
-           function visit(suite,depth){
-            if(depth>12||!suite||typeof suite!=='object')throw Error('invalid');
-            for(const spec of suite.specs||[]){
-             const file=String(spec.file||'').replace(/^e2e\/tests\//,'');
-             const key=file+':'+(phase==='fault'?spec.title:spec.line),bound=expected.get(key);
-             if(!bound||bound.phase!==phase||local.has(key)||spec.column!==1||!Array.isArray(spec.tests)||spec.tests.length!==1)throw Error('invalid');
-             const t=spec.tests[0];
-             if(t.projectName!=='desktop-chromium'||t.expectedStatus!=='passed'||!Array.isArray(t.results)||t.results.length!==1||t.results[0].retry!==0)throw Error('invalid');
-             const a=t.results[0];let status='Blocked',reason='execution_unverified';
-             if(a.status==='passed'&&t.status==='expected'){status='Pass';reason='assertions_satisfied'}
-             else if(['failed','timedOut'].includes(a.status)&&t.status==='unexpected'){status='Fail';reason=classification(a)}
-             else if(a.status==='skipped'){reason='skipped'}
-             local.set(key,{...bound,status,reason});
+          const e=process.env,approved='8855801070813b03a8d886556a1607d49cd1b25c';
+          const ids=['ST-WH350-F','ST-WH350-C','ST-WH350-D','ST-WH350-H','ST-WH2-06'];
+          const stages=['setup','fixture_identity','submit_fixture','baseline','sql_change','sql_readback','fault_trigger','fault_injection','fault_http','fault_behavior','approval_response','mutation_response','expired_visibility','csrf_precondition','recovery','integrity','cleanup','complete'];
+          const kinds=['setup','fixture','transport','expectation','complete'];
+          const codes=['workflow_conflict','work_item_not_found','operation_read_only','workhub_business_error','authentication_required','csrf_failed','operation_mode_unavailable','other'];
+          const result={schemaVersion:4,runId:e.GITHUB_RUN_ID,runAttempt:e.GITHUB_RUN_ATTEMPT,approvalCommentId:7664418675,requestCommentId:7664499256,workflowSha:e.GITHUB_SHA,targetSha:e.ST_TARGET===approved?approved:null,suite:e.ST_SUITE==='formal-local-failed-5'?e.ST_SUITE:null,environment:'isolated-local',project:'desktop-chromium',isolation:'unverified',status:'blocked',priorEvidence:{runId:'49052876103',artifactId:16650725324,digest:'sha256:a592c9636c1ccfcb5d5be619cdcde48b09e0c2eb5dc80c2ae9299ca58fe0542b',workflowSha:'1778c2650badb1f60d142f6c13f562d4d8e8d161',workflowBlob:'f4b35f1d3b55eb5b06a21e69fe8e65fbddfbebaa',successfulSubcases:12,reexecuted:0},subcases:[],formalAcceptance:'failed_five_local_logical_only',limitations:['physical_devices_not_run','preview_not_run','external_provider_and_recovery_not_run','A_I_physical_assistive_technology_not_run','I_403_contrast_browser_injected','06_response_loss_transport_injected','prior_success_requires_fingerprint_equivalence']};
+          const read=(name,max)=>{const p=path.join(e.ST_PRIVATE,name);if(!fs.lstatSync(p).isFile()||fs.statSync(p).size>max)throw Error('invalid');return fs.readFileSync(p,'utf8')};
+          const obj=x=>x&&typeof x==='object'&&!Array.isArray(x);
+          const filter=(source,keys,valid)=>{if(!obj(source)||Object.keys(source).some(k=>!keys.includes(k)||!valid(source[k])))throw Error('invalid');return Object.fromEntries(Object.entries(source))};
+          function project(id){
+           const out={caseId:id,status:'Blocked',reason:'missing_or_invalid_execution_evidence',fixtureRetired:false,observation:null};
+           try{
+            out.fixtureRetired=read('retired-'+id+'.txt',64).trim()==='retired';
+            const a=JSON.parse(read('obs-'+id+'.json',4096));
+            if(!obj(a)||!stages.includes(a.stage)||!kinds.includes(a.kind))throw Error('invalid');
+            const o={stage:a.stage,kind:a.kind,http:filter(a.http,['auth','read','recovery','fault','mutation','csrf'],v=>Number.isInteger(v)&&v>=100&&v<=599),counts:filter(a.counts,['sql_changes','session_delta','restore_changes','posts','gets'],v=>Number.isInteger(v)&&v>=-1&&v<=1000),flags:filter(a.flags,['same_db','fault_applied','restored','fault_error','sql_readback','stale_payload','integrity'],v=>typeof v==='boolean'),codes:filter(a.codes,['mutation'],v=>codes.includes(v))};
+            out.observation=o;
+            const report=JSON.parse(read('report-'+id+'.json',16*1024*1024)),rc=Number(read('exit-'+id+'.txt',64).trim());
+            if(!Number.isInteger(rc)||rc<0||rc>255||!Array.isArray(report.suites)||!Array.isArray(report.errors)||report.errors.length)throw Error('invalid');
+            const specs=[];
+            function visit(s,depth){if(depth>12||!obj(s))throw Error('invalid');for(const spec of s.specs||[])specs.push(spec);for(const child of s.suites||[])visit(child,depth+1)}
+            for(const s of report.suites)visit(s,0);
+            if(specs.length!==1)throw Error('invalid');
+            const s=specs[0];
+            if(String(s.file).replace(/^e2e\/tests\//,'')!=='workhub-formal-local-st.spec.ts'||s.title!==id||!Array.isArray(s.tests)||s.tests.length!==1)throw Error('invalid');
+            const t=s.tests[0];if(t.projectName!=='desktop-chromium'||t.expectedStatus!=='passed'||!Array.isArray(t.results)||t.results.length!==1||t.results[0].retry!==0)throw Error('invalid');
+            const r=t.results[0];
+            const faultCase=id==='ST-WH350-F'||id==='ST-WH350-D';
+            const sqlCase=id==='ST-WH350-C'||id==='ST-WH350-H'||id==='ST-WH2-06';
+            const proof=out.fixtureRetired&&o.flags.same_db===true&&(!faultCase||(o.flags.fault_applied===true&&o.flags.restored===true&&o.flags.fault_error!==true))&&(!sqlCase||o.flags.sql_readback===true)&&(id!=='ST-WH350-H'||o.flags.restored===true);
+            if(r.status==='passed'&&t.status==='expected'&&rc===0&&proof&&o.stage==='complete'&&o.flags.integrity===true&&o.counts.posts===(id==='ST-WH350-F'?0:1)){out.status='Pass';out.reason='assertions_satisfied'}
+            else if(['failed','timedOut'].includes(r.status)&&t.status==='unexpected'&&rc!==0){
+             if(proof&&o.kind==='expectation'&&r.status==='failed'){out.status='Fail';out.reason='observed_expectation_mismatch'}
+             else{out.reason=r.status==='timedOut'?'timeout_or_incomplete_observation':o.kind==='fixture'?'fixture_or_cleanup_unverified':o.kind==='transport'?'transport_unverified':'precondition_or_observation_unverified'}
             }
-            for(const child of suite.suites||[])visit(child,depth+1);
-           }
-           for(const suite of report.suites)visit(suite,0);
-           const count=[...expected.values()].filter(v=>v.phase===phase).length;
-           if(local.size!==count)throw Error('invalid');
-           const bad=[...local.values()].some(v=>v.status!=='Pass');
-           if((!bad&&exitCode!==0)||(bad&&exitCode===0))throw Error('invalid');
-           for(const [k,v] of local)observations.set(k,v);
+           }catch{}
+           return out;
           }
           try{
            if(e.GATE_OUTCOME!=='success'||e.SELECT_OUTCOME!=='success'||e.PREPARE_OUTCOME!=='success'||!result.targetSha||!result.suite)throw Error('invalid');
-           if(readBounded('isolation.txt',64).trim()!=='loopback-only')throw Error('invalid');
+           if(read('isolation.txt',64).trim()!=='loopback-only')throw Error('invalid');
            result.isolation='loopback_only_preflight';
-           const codes=readBounded('exit-status.txt',64).trim().split('\n').map(Number);
-           if(codes.length!==2||codes.some(n=>!Number.isInteger(n)||n<0||n>255))throw Error('invalid');
-           for(const [phase,i] of [['fault',0],['existing',1]]){
-            try{project(JSON.parse(readBounded('report-'+phase+'.json',16*1024*1024)),phase,codes[i])}catch{}
-           }
-           result.reason='formal_local_logical_projection';
-          }catch{}
-          for(const [key,bound] of expected)result.subcases.push(observations.get(key)||{...bound,status:'Blocked',reason:'missing_or_invalid_execution_evidence'});
-          for(const [id,description] of Object.entries(descriptions)){
-           const rows=result.subcases.filter(x=>x.caseId===id);
-           const status=rows.some(x=>x.status==='Fail')?'Fail':rows.every(x=>x.status==='Pass')?'Pass':'Blocked';
-           result.logicalCases.push({id,expected:description,status,observed:rows.map(x=>x.status),subcaseCount:rows.length});
-          }
-          result.status=result.logicalCases.some(x=>x.status==='Fail')?'failed':result.logicalCases.every(x=>x.status==='Pass')?'completed':'blocked';
+           result.subcases=ids.map(project);
+          }catch{result.subcases=ids.map(caseId=>({caseId,status:'Blocked',reason:'preconditions_not_met',fixtureRetired:false,observation:null}))}
+          result.status=result.subcases.some(x=>x.status==='Fail')?'failed':result.subcases.every(x=>x.status==='Pass')?'completed':'blocked';
           fs.writeFileSync(path.join(e.ST_EVIDENCE,'result.json'),JSON.stringify(result,null,2)+'\n',{mode:0o600});
-          console.log('Formal Local logical ST:',result.status,result.logicalCases.map(x=>x.id+':'+x.status).join(' '));
+          console.log('Formal Local failed-five:',result.status,result.subcases.map(x=>x.caseId+':'+x.status).join(' '));
           if(result.status!=='completed')process.exitCode=1;
           NODE
 
