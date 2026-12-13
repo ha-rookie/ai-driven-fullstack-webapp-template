@@ -310,7 +310,9 @@ jobs:
             await expect(work.getByRole("alert")).toContainText("0件とは限りません");
             await expect(work.locator(".workhub-summary-count")).toHaveText("—");
             await expect(work.locator(".workhub-my-work-empty")).toHaveCount(0);
-            mark("recovery","expectation");await work.getByRole("button",{name:"再読み込み"}).click();
+            mark("recovery","expectation");
+            const recovery=page.waitForResponse(r=>new URL(r.url()).pathname==="/api/workhub/my-work"&&r.request().method()==="GET");
+            await work.getByRole("button",{name:"再読み込み"}).click();const rr=await recovery;http("recovery",rr.status());expect(rr.status()).toBe(200);
             await expect(work.locator(".workhub-summary-count")).toHaveText("0");
             await expect(work.getByRole("alert")).toHaveCount(0);
             await expect(work.getByRole("heading",{name:"今日対応すること"})).toBeFocused();
@@ -358,8 +360,13 @@ jobs:
             mark("fault_behavior","expectation");expect(obs.http.fault).toBeGreaterThanOrEqual(500);
             await expect(page.getByText("承認は完了しました。ただし通知を取得できません。操作を繰り返さず、通知を再読み込みしてください。")).toBeVisible();
             await expect(task(page,label)).toHaveCount(0);await expect(notifications.getByRole("alert")).toContainText("0件とは限りません");
-            mark("recovery","expectation");await notifications.getByRole("button",{name:"通知を再読み込み"}).click();await expect(notifications.getByRole("alert")).toHaveCount(0);
-            await get(page,"/api/workhub/notifications","recovery");count("posts",c.posts);count("gets",c.reads);expect(c.posts).toBe(1);
+            mark("recovery","expectation");
+            const pendingList=page.waitForResponse(r=>new URL(r.url()).pathname==="/api/workhub/notifications"&&r.request().method()==="GET");
+            const pendingCount=page.waitForResponse(r=>new URL(r.url()).pathname==="/api/workhub/notifications/unread-count"&&r.request().method()==="GET");
+            await notifications.getByRole("button",{name:"通知を再読み込み"}).click();const [listResponse,countResponse]=await Promise.all([pendingList,pendingCount]);
+            http("recovery",listResponse.status());http("recovery_count",countResponse.status());expect(listResponse.status()).toBe(200);expect(countResponse.status()).toBe(200);
+            await expect(notifications.getByText("通知を確認しています…")).toHaveCount(0);await expect(notifications.getByRole("alert")).toHaveCount(0);
+            count("posts",c.posts);count("gets",c.reads);expect(c.posts).toBe(1);
             await page.unroute("**/api/workhub/notifications");await page.unroute("**/api/workhub/notifications/unread-count");
             await login(page,"aoi");mark("integrity","expectation");const actual=await get(page,"/api/workhub/travel-requests/"+encodeURIComponent(row.request.id));expect(actual.workflow.state).toBe("completed");expect(transitions(row)).toBe(baseline+1);
             flag("integrity",true);finish();
@@ -538,7 +545,7 @@ jobs:
             out.fixtureRetired=read('retired-'+id+'.txt',64).trim()==='retired';
             const a=JSON.parse(read('obs-'+id+'.json',4096));
             if(!obj(a)||!stages.includes(a.stage)||!kinds.includes(a.kind))throw Error('invalid');
-            const o={stage:a.stage,kind:a.kind,http:filter(a.http,['auth','read','recovery','fault','mutation','csrf'],v=>Number.isInteger(v)&&v>=100&&v<=599),counts:filter(a.counts,['sql_changes','session_delta','restore_changes','posts','gets'],v=>Number.isInteger(v)&&v>=-1&&v<=1000),flags:filter(a.flags,['same_db','fault_applied','restored','fault_error','sql_readback','stale_payload','integrity'],v=>typeof v==='boolean'),codes:filter(a.codes,['mutation'],v=>codes.includes(v))};
+            const o={stage:a.stage,kind:a.kind,http:filter(a.http,['auth','read','recovery','recovery_count','fault','mutation','csrf'],v=>Number.isInteger(v)&&v>=100&&v<=599),counts:filter(a.counts,['sql_changes','session_delta','restore_changes','posts','gets'],v=>Number.isInteger(v)&&v>=-1&&v<=1000),flags:filter(a.flags,['same_db','fault_applied','restored','fault_error','sql_readback','stale_payload','integrity'],v=>typeof v==='boolean'),codes:filter(a.codes,['mutation'],v=>codes.includes(v))};
             out.observation=o;
             const report=JSON.parse(read('report-'+id+'.json',16*1024*1024)),rc=Number(read('exit-'+id+'.txt',64).trim());
             if(!Number.isInteger(rc)||rc<0||rc>255||!Array.isArray(report.suites)||!Array.isArray(report.errors)||report.errors.length)throw Error('invalid');
@@ -553,7 +560,13 @@ jobs:
             const faultCase=id==='ST-WH350-F'||id==='ST-WH350-D';
             const sqlCase=id==='ST-WH350-C'||id==='ST-WH350-H'||id==='ST-WH2-06';
             const proof=out.fixtureRetired&&o.flags.same_db===true&&(!faultCase||(o.flags.fault_applied===true&&o.flags.restored===true&&o.flags.fault_error!==true))&&(!sqlCase||o.flags.sql_readback===true)&&(id!=='ST-WH350-H'||o.flags.restored===true);
-            if(r.status==='passed'&&t.status==='expected'&&rc===0&&proof&&o.stage==='complete'&&o.flags.integrity===true&&o.counts.posts===(id==='ST-WH350-F'?0:1)){out.status='Pass';out.reason='assertions_satisfied'}
+            const expectedMetrics=o.http.auth===200&&o.counts.session_delta===1&&(!sqlCase||o.counts.sql_changes===1)&&(!faultCase||(o.http.fault>=500&&o.http.recovery===200))&&
+              (id==='ST-WH350-F'?o.counts.gets>=1:
+               id==='ST-WH350-C'?o.http.mutation===409&&o.codes.mutation==='workflow_conflict'&&o.flags.stale_payload===true&&o.counts.gets>=1:
+               id==='ST-WH350-D'?o.http.mutation===200&&o.http.recovery_count===200&&o.counts.gets>=1:
+               id==='ST-WH350-H'?o.http.mutation===503&&o.codes.mutation==='operation_read_only'&&o.http.recovery===200&&o.counts.restore_changes===1:
+               id==='ST-WH2-06'?o.http.csrf===200&&o.http.mutation===404&&o.codes.mutation==='work_item_not_found':false);
+            if(r.status==='passed'&&t.status==='expected'&&rc===0&&proof&&expectedMetrics&&o.stage==='complete'&&o.flags.integrity===true&&o.counts.posts===(id==='ST-WH350-F'?0:1)){out.status='Pass';out.reason='assertions_satisfied'}
             else if(['failed','timedOut'].includes(r.status)&&t.status==='unexpected'&&rc!==0){
              if(proof&&o.kind==='expectation'&&r.status==='failed'){out.status='Fail';out.reason='observed_expectation_mismatch'}
              else{out.reason=r.status==='timedOut'?'timeout_or_incomplete_observation':o.kind==='fixture'?'fixture_or_cleanup_unverified':o.kind==='transport'?'transport_unverified':'precondition_or_observation_unverified'}
