@@ -28,7 +28,7 @@ jobs:
           node -e 'const sha=process.argv[1], c=process.argv[2]; if(sha.length!==40||!/^[a-f0-9]{40}$/.test(sha)||c!=="DEPLOY PRODUCTION") process.exit(1)' "$TARGET_SHA" "$CONFIRMATION"
 
       - name: Checkout exact deploy SHA
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.target_sha }}
           persist-credentials: false
@@ -64,7 +64,7 @@ jobs:
           node -e 'const sha=process.argv[1], c=process.argv[2]; if(sha.length!==40||!/^[a-f0-9]{40}$/.test(sha)||c!=="DEPLOY PRODUCTION") process.exit(1)' "$TARGET_SHA" "$CONFIRMATION"
 
       - name: Checkout exact deploy SHA
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.target_sha }}
           persist-credentials: false
