@@ -70,7 +70,12 @@ export const createJapanPublicHolidayProvider = (
         (holiday.kind !== "official-unclassified" && !nonblank(holiday.classificationEvidence)) ||
         (holiday.classificationEvidence !== undefined && !nonblank(holiday.classificationEvidence))) return err("invalid_holiday");
     if (byDate.has(holiday.date)) return err("duplicate_date");
-    byDate.set(holiday.date, Object.freeze({ ...holiday }));
+    const validated: JapanPublicHoliday = {
+      date: holiday.date, nameOfficialJa: holiday.nameOfficialJa, kind: holiday.kind,
+      status: holiday.status,
+      ...(typeof holiday.classificationEvidence === "string" ? { classificationEvidence: holiday.classificationEvidence } : {}),
+    };
+    byDate.set(validated.date, Object.freeze(validated));
   }
   const sorted = [...byDate.values()].sort((a,b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
   const provider: JapanPublicHolidayProvider = {
