@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { Result } from "../src/shared/errors/result";
+const value=<T,E>(r:Result<T,E>):T=>{if(!r.ok)throw new Error(String(r.error));return r.value;};
+const meta={key:"project",version:"v1",effectiveFrom:"2020-01-01"};
+import { resolveNominalClosingDate,resolveClosingDate,resolveClosingPeriod,type ClosingDayPolicy } from "../src/shared/date/closing-day";
+import { createBusinessCalendar,type BusinessCalendarDefinition,type DayPolicy } from "../src/shared/date/business-calendar";
+const p:ClosingDayPolicy={...meta,kind:"day_of_month",dayOfMonth:31,missingDayPolicy:"month_end",businessDayAdjustment:"none"};
+const closed:DayPolicy={businessDay:false,operatingDay:true,hours:null},open:DayPolicy={businessDay:true,operatingDay:false,hours:{kind:"full-day"}};
+const calendar=(extra:Partial<BusinessCalendarDefinition>={})=>value(createBusinessCalendar({key:"c",version:"cv1",timezone:"Asia/Tokyo",weeklySchedule:[closed,open,open,open,open,open,closed],...extra}));
+test("318 V7 short month closing policies",()=>{
+  assert.equal(value(resolveNominalClosingDate("2026-02",p)),"2026-02-28");
+  assert.equal(value(resolveNominalClosingDate("2024-02",p)),"2024-02-29");
+  assert.equal(resolveNominalClosingDate("2026-02",{...p,missingDayPolicy:"reject"}).ok,false);
+  assert.equal(value(resolveNominalClosingDate("2026-02",{...p,missingDayPolicy:"next_month"})),"2026-03-03");
+  assert.equal(value(resolveNominalClosingDate("2024-02",{...p,missingDayPolicy:"next_month"})),"2024-03-02");
+});
+test("318 V8 nominal half-open period and leap/year transition",()=>{
+  const a=value(resolveClosingPeriod("2026-10",{...p,dayOfMonth:20}));
+  assert.equal(a.fromInclusive,"2026-09-21");assert.equal(a.endInclusive,"2026-10-20");assert.equal(a.toExclusive,"2026-10-21");
+  const end={...meta,kind:"month_end",businessDayAdjustment:"none"} as const;
+  assert.equal(value(resolveClosingPeriod("2024-02",end)).toExclusive,"2024-03-01");
+  assert.equal(value(resolveClosingPeriod("2027-01",end)).fromInclusive,"2027-01-01");
+  const roll={...p,missingDayPolicy:"next_month"} as const;
+  assert.equal(value(resolveClosingPeriod("2026-02",roll)).toExclusive,value(resolveClosingPeriod("2026-03",roll)).fromInclusive);
+  assert.equal(resolveClosingPeriod("2026-03",{...p,missingDayPolicy:"reject"}).ok,false);
+});
+test("318 V9 calendar delegation, business/operating separation and nominal period",()=>{
+  const previous={...p,businessDayAdjustment:"previous",calendarKey:"c"} as const;
+  const next={...previous,businessDayAdjustment:"next"} as const;
+  const a=value(resolveClosingDate("2026-02",previous,calendar()));
+  assert.equal(a.nominalDate,"2026-02-28");assert.equal(a.adjustedDate,"2026-02-27");assert.equal(a.calendarVersion,"cv1");
+  assert.equal(value(resolveClosingDate("2026-02",next,calendar())).adjustedDate,"2026-03-02");
+  assert.equal(value(resolveClosingDate("2026-02",p)).adjustedDate,"2026-02-28");
+  assert.equal(value(resolveClosingPeriod("2026-02",previous)).toExclusive,"2026-03-01");
+  assert.equal(value(resolveClosingDate("2026-02",{...previous,dayOfMonth:27},calendar())).reason,"already_business_day");
+  const special=calendar({holidaySnapshot:{facts:{"2026-02-27":"holiday","2026-02-26":"not-holiday","2026-02-28":"not-holiday"},closeBusinessOnHoliday:true,closeOperatingOnHoliday:false}});
+  assert.equal(value(resolveClosingDate("2026-02",previous,special)).adjustedDate,"2026-02-26");
+  const exception=calendar({exceptions:[{date:"2026-02-28",policy:open}]});
+  assert.equal(value(resolveClosingDate("2026-02",previous,exception)).adjustedDate,"2026-02-28");
+  assert.equal(resolveClosingDate("2026-02",previous,calendar({key:"other"})).ok,false);
+  assert.equal(resolveClosingDate("2026-02",previous,calendar({effectiveTo:"2026-02-27"})).ok,false);
+  assert.deepEqual(resolveClosingDate("2026-02",previous,calendar({holidaySnapshot:{facts:{},closeBusinessOnHoliday:true,closeOperatingOnHoliday:false}})),{ok:false,error:"unknown_holiday"});
+});

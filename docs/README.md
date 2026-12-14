@@ -53,6 +53,7 @@ Worker HTTP Boundary / Composition
 | `JAPANESE_TEXT_NORMALIZATION.md` | 用途別日本語正規化・厳密整数・原文保持・検索/連携境界 |
 | `BUSINESS_CALENDAR.md` | 厳密日付・営業日/稼働日・営業時間・業務日付の共通契約 |
 | `JAPAN_PUBLIC_HOLIDAY_PROVIDER.md` | 公式祝日Fact・取込・Versioned Snapshot・業務Calendar接続 |
+| `JAPANESE_DATE_FISCAL_RECIPE.md` | 和暦・年度・締め日・五十日・Versioned Date Policyの共通Recipe |
 | `FEATURE_FLAGS.md` | environment別boolean Feature Flag、段階公開、server-side判定、Authorizationとの責務分離 |
 | `RUNTIME_EVIDENCE_STATUS.md` | Repository / CI / Preview / Production evidenceを分離したread-only Capability Status |
 | `OPERATION_MODE.md` | environment別の運用状態Store、version付き更新、取得不能時のfail-safe契約 |

@@ -1,0 +1,32 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { Result } from "../src/shared/errors/result";
+const value=<T,E>(r:Result<T,E>):T=>{if(!r.ok)throw new Error(String(r.error));return r.value;};
+const meta={key:"project",version:"v1",effectiveFrom:"2020-01-01"};
+import { createDatePolicyResolver } from "../src/shared/date/date-policy";
+import { fiscalYearOf,type FiscalYearPolicy } from "../src/shared/date/fiscal-year";
+import { resolveClosingPeriod,type ClosingDayPolicy } from "../src/shared/date/closing-day";
+test("318 V13 effective policy overlap gap and version identity",()=>{
+  const p={...meta,effectiveTo:"2026-01-01"},q={...meta,version:"v2",effectiveFrom:"2026-02-01"};
+  const resolver=value(createDatePolicyResolver([p,q]));
+  assert.equal(value(resolver.resolve("project","2025-12-31")).version,"v1");
+  assert.deepEqual(resolver.resolve("project","2026-01-01"),{ok:false,error:"policy_not_found"});
+  assert.equal(value(resolver.resolve("project","2026-02-01")).version,"v2");
+  assert.equal(createDatePolicyResolver([p,{...q,effectiveFrom:"2025-12-31"}]).ok,false);
+  assert.equal(createDatePolicyResolver([p,{...q,version:"v1"}]).ok,false);
+  assert.equal(createDatePolicyResolver([{...p,effectiveTo:p.effectiveFrom}]).ok,false);
+  const data={...meta,days:[5,10]};
+  const frozen=value(value(createDatePolicyResolver([data])).resolve("project","2026-01-01"));
+  data.days.push(15);assert.deepEqual(frozen.days,[5,10]);assert.equal(Object.isFrozen(frozen.days),true);
+});
+test("318 V13 V14 historical result and resolved report view model do not re-evaluate",()=>{
+  const p:FiscalYearPolicy={...meta,startMonth:4,startDay:1,labelPolicy:"start_year"};
+  const c:ClosingDayPolicy={...meta,kind:"day_of_month",dayOfMonth:20,missingDayPolicy:"reject",businessDayAdjustment:"none"};
+  const old=value(fiscalYearOf("2026-03-31",p));
+  const close=value(resolveClosingPeriod("2026-10",c));
+  const view=Object.freeze({fiscalLabel:old.labelYear,periodFrom:close.fromInclusive,periodEnd:close.endInclusive,fiscalPolicyVersion:old.policyVersion,closingPolicyVersion:close.policyVersion});
+  assert.equal(value(fiscalYearOf("2026-03-31",{...p,version:"v2",startMonth:1})).labelYear,2026);
+  assert.notEqual(value(resolveClosingPeriod("2026-10",{...meta,version:"v2",kind:"month_end",businessDayAdjustment:"none"})).endInclusive,view.periodEnd);
+  assert.deepEqual(view,{fiscalLabel:2025,periodFrom:"2026-09-21",periodEnd:"2026-10-20",fiscalPolicyVersion:"v1",closingPolicyVersion:"v1"});
+  assert.equal(Object.isFrozen(old),true);assert.equal(Object.isFrozen(close),true);
+});
