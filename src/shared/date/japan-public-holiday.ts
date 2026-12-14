@@ -31,6 +31,10 @@ export interface JapanPublicHolidayProvider {
 }
 export const isHolidayKind = (kind: unknown): kind is HolidayKind =>
   kind === "national_holiday" || kind === "substitute_holiday" || kind === "citizens_holiday" || kind === "official-unclassified";
+export const hasInvalidHolidayNameCharacter = (name: string): boolean => Array.from(name).some(character => {
+  const code = character.charCodeAt(0);
+  return code <= 0x1f || code === 0x7f || code === 0xfffd;
+});
 const nonblank = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 const canonicalInstant = (v: unknown): boolean => {
@@ -65,7 +69,7 @@ export const createJapanPublicHolidayProvider = (
   for (const holiday of holidays) {
     if (!isRecord(holiday) || !parseLocalDate(holiday.date).ok ||
         typeof holiday.date !== "string" || holiday.date < metadata.coverageFrom || holiday.date > metadata.coverageTo ||
-        !nonblank(holiday.nameOfficialJa) || /[\u0000-\u001f\u007f\ufffd]/u.test(holiday.nameOfficialJa) ||
+        !nonblank(holiday.nameOfficialJa) || hasInvalidHolidayNameCharacter(holiday.nameOfficialJa) ||
         !isHolidayKind(holiday.kind) || holiday.status !== "confirmed" ||
         (holiday.kind !== "official-unclassified" && !nonblank(holiday.classificationEvidence)) ||
         (holiday.classificationEvidence !== undefined && !nonblank(holiday.classificationEvidence))) return err("invalid_holiday");

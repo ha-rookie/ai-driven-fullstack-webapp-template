@@ -1,7 +1,7 @@
-import { err, ok, type Result } from "../errors/result";
+import { err, type Result } from "../errors/result";
 import { parseAndValidateCsvImport, type CsvImportSchema } from "../tabular-data/csv-import";
 import { parseLocalDate } from "./local-date";
-import { createJapanPublicHolidayProvider, isHolidayKind, type HolidayDatasetVersion,
+import { createJapanPublicHolidayProvider, isHolidayKind, hasInvalidHolidayNameCharacter, type HolidayDatasetVersion,
   type HolidayError, type HolidayKind, type JapanPublicHoliday, type JapanPublicHolidayProvider } from "./japan-public-holiday";
 
 export const HOLIDAY_CSV_MAX_BYTES = 1_048_576;
@@ -36,7 +36,7 @@ const schema: CsvImportSchema<Row> = {
   } }, { key: "name", header: NAME_HEADER, required: true }],
   unknownColumns: "reject",
   build: values => typeof values.date === "string" && typeof values.name === "string" &&
-      values.name.trim().length > 0 && !/[\u0000-\u001f\u007f\ufffd]/u.test(values.name)
+      values.name.trim().length > 0 && !hasInvalidHolidayNameCharacter(values.name)
     ? { ok: true, value: { date: values.date, nameOfficialJa: values.name } }
     : { ok: false, issues: [{ code: "invalid_name", message: "Invalid holiday name" }] },
 };
