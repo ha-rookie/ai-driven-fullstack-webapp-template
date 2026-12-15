@@ -80,7 +80,13 @@ export type CsvImportFailureCode =
   | "invalid_header"
   | "duplicate_header"
   | "unknown_column"
-  | "missing_required_column";
+  | "missing_required_column"
+  | "invalid_positional_policy"
+  | "invalid_column_count"
+  | "field_too_large"
+  | "record_too_large"
+  | "visitor_rejected"
+  | "read_failed";
 
 export interface CsvImportFailure {
   readonly ok: false;
@@ -97,7 +103,21 @@ export type CsvImportResult<T> =
 interface ParsedCsvRows {
   readonly rows: readonly (readonly string[])[];
   readonly bytesRead: number;
+  readonly rowCount: number;
 }
+
+/** Explicit headerless, bounded, strict single-line CSV profile. */
+export interface PositionalCsvPolicy extends CsvImportPolicy {
+  readonly exactColumns: number;
+  readonly maxFieldChars: number;
+  readonly maxRecordChars: number;
+  /** If supplied, these zero-based columns must be quoted and all others unquoted. */
+  readonly quotedColumns?: readonly number[];
+}
+export type PositionalCsvResult =
+  | { readonly ok: true; readonly rowCount: number; readonly bytesRead: number }
+  | CsvImportFailure;
+type RowVisitor = { readonly policy: PositionalCsvPolicy; readonly visit: (row: readonly string[], rowNumber: number) => boolean };
 
 const fail = (
   code: CsvImportFailureCode,
@@ -139,164 +159,209 @@ const sourceToStream = (source: CsvByteSource): ReadableStream<Uint8Array> => {
   return source;
 };
 
+// One lexer for legacy header/preview and the bounded positional visitor.
 const parseCsvRows = async (
   source: CsvByteSource,
   policy: CsvImportPolicy,
+  visitor?: RowVisitor,
 ): Promise<{ readonly ok: true; readonly parsed: ParsedCsvRows } | CsvImportFailure> => {
   const reader = sourceToStream(source).getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: visitor !== undefined });
   const rows: string[][] = [];
   let currentRow: string[] = [];
   let currentField = "";
   let bytesRead = 0;
+  let rowCount = 0;
+  let recordChars = 0;
+  let fieldQuoted = false;
   let inQuotes = false;
   let quotePending = false;
   let skipNextLf = false;
   let rowTouched = false;
   let malformed: CsvImportFailure | null = null;
-
-  const finishRow = (): void => {
+  let completed = false;
+  const limit = visitor ? policy.maxRows : policy.maxRows + 1;
+  const reject = (code: CsvImportFailureCode, message: string): void => {
+    malformed = fail(code, message, { rowNumber: rowCount + 1 });
+  };
+  const append = (character: string): void => {
+    currentField += character;
+    if (visitor && currentField.length > visitor.policy.maxFieldChars) reject("field_too_large", "CSV field exceeds limit");
+    rowTouched = true;
+  };
+  const finishField = (): void => {
+    if (visitor && (currentRow.length >= visitor.policy.exactColumns ||
+        (visitor.policy.quotedColumns !== undefined &&
+          visitor.policy.quotedColumns.includes(currentRow.length) !== fieldQuoted))) {
+      reject("invalid_column_count", "CSV field does not match positional profile");
+      return;
+    }
     currentRow.push(currentField);
-    rows.push(currentRow);
+    currentField = "";
+    fieldQuoted = false;
+  };
+  const finishRow = (): void => {
+    finishField();
+    if (malformed) return;
+    if (rowCount >= limit) {
+      reject("too_many_rows", "CSV contains more data rows than allowed");
+      return;
+    }
+    if (visitor) {
+      if (currentRow.length !== visitor.policy.exactColumns) {
+        reject("invalid_column_count", "CSV row does not match positional profile");
+        return;
+      }
+      try {
+        if (visitor.visit(Object.freeze(currentRow), rowCount + 1) !== true) {
+          reject("visitor_rejected", "CSV row rejected by visitor");
+          return;
+        }
+      } catch {
+        reject("visitor_rejected", "CSV row rejected by visitor");
+        return;
+      }
+    } else {
+      rows.push(currentRow);
+    }
+    rowCount += 1;
     currentRow = [];
     currentField = "";
     rowTouched = false;
+    recordChars = 0;
   };
-
   const processOutsideQuotes = (character: string): void => {
     if (skipNextLf) {
       skipNextLf = false;
       if (character === "\n") return;
+      if (visitor) { reject("malformed_csv", "CSV requires CRLF"); return; }
     }
-
     if (character === ",") {
-      currentRow.push(currentField);
-      currentField = "";
+      finishField();
+      if (visitor && currentRow.length >= visitor.policy.exactColumns)
+        reject("invalid_column_count", "CSV has excess columns");
       rowTouched = true;
       return;
     }
-
     if (character === "\r" || character === "\n") {
+      if (visitor && character === "\n") { reject("malformed_csv", "CSV requires CRLF"); return; }
       finishRow();
       if (character === "\r") skipNextLf = true;
-      if (rows.length > policy.maxRows + 1) {
-        malformed = fail("too_many_rows", "CSV contains more data rows than allowed", {
-          rowNumber: rows.length,
-        });
-      }
       return;
     }
-
     if (character === '"') {
       if (currentField.length !== 0) {
-        malformed = fail("malformed_csv", "Quote must begin at the start of a CSV field", {
-          rowNumber: rows.length + 1,
-        });
+        reject("malformed_csv", "Quote must begin at the start of a CSV field");
         return;
       }
       inQuotes = true;
+      fieldQuoted = true;
       rowTouched = true;
       return;
     }
-
-    currentField += character;
-    rowTouched = true;
+    append(character);
   };
-
   const processText = (text: string): void => {
     for (const character of text) {
       if (malformed !== null) return;
-
+      if (visitor) {
+        if (/[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f\ufffd\ufeff]/u.test(character) ||
+            (inQuotes && !quotePending && (character === "\r" || character === "\n"))) {
+          reject("malformed_csv", "CSV contains forbidden characters");
+          return;
+        }
+        if (character !== "\r" && character !== "\n") {
+          recordChars += character.length;
+          if (recordChars > visitor.policy.maxRecordChars) {
+            reject("record_too_large", "CSV record exceeds limit");
+            return;
+          }
+        }
+      }
       if (inQuotes) {
         if (quotePending) {
           if (character === '"') {
-            currentField += '"';
+            append('"');
             quotePending = false;
-            rowTouched = true;
             continue;
           }
-
           inQuotes = false;
           quotePending = false;
           if (character !== "," && character !== "\r" && character !== "\n") {
-            malformed = fail("malformed_csv", "Unexpected character after closing quote", {
-              rowNumber: rows.length + 1,
-            });
+            reject("malformed_csv", "Unexpected character after closing quote");
             return;
           }
           processOutsideQuotes(character);
           continue;
         }
-
         if (character === '"') {
           quotePending = true;
           continue;
         }
-
-        currentField += character;
-        rowTouched = true;
+        append(character);
         continue;
       }
-
       processOutsideQuotes(character);
     }
   };
-
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) { completed = true; break; }
       if (value.byteLength === 0) continue;
-
       bytesRead += value.byteLength;
       if (bytesRead > policy.maxBytes) {
-        try {
-          await reader.cancel("csv_import_payload_too_large");
-        } catch {
-          // Size rejection remains authoritative even when cancellation fails.
-        }
+        try { await reader.cancel("csv_import_payload_too_large"); } catch { /* authoritative rejection */ }
+        completed = true;
         return fail("payload_too_large", "CSV exceeds the allowed byte size");
       }
-
-      try {
-        processText(decoder.decode(value, { stream: true }));
-      } catch {
-        return fail("invalid_utf8", "CSV must be valid UTF-8");
-      }
+      try { processText(decoder.decode(value, { stream: true })); }
+      catch { return fail("invalid_utf8", "CSV must be valid UTF-8"); }
       if (malformed !== null) return malformed;
     }
-
-    try {
-      processText(decoder.decode());
-    } catch {
-      return fail("invalid_utf8", "CSV must be valid UTF-8");
-    }
+    try { processText(decoder.decode()); }
+    catch { return fail("invalid_utf8", "CSV must be valid UTF-8"); }
     if (malformed !== null) return malformed;
-
     if (inQuotes) {
-      if (quotePending) {
-        inQuotes = false;
-        quotePending = false;
-      } else {
-        return fail("malformed_csv", "CSV contains an unclosed quoted field", {
-          rowNumber: rows.length + 1,
-        });
-      }
+      if (quotePending) { inQuotes = false; quotePending = false; }
+      else return fail("malformed_csv", "CSV contains an unclosed quoted field", { rowNumber: rowCount + 1 });
     }
-
-    if (rowTouched || currentRow.length > 0 || currentField.length > 0) {
-      finishRow();
-    }
-
-    if (rows.length > policy.maxRows + 1) {
-      return fail("too_many_rows", "CSV contains more data rows than allowed", {
-        rowNumber: policy.maxRows + 2,
-      });
-    }
-
-    return { ok: true, parsed: { rows, bytesRead } };
+    if (visitor && skipNextLf) return fail("malformed_csv", "CSV requires CRLF", { rowNumber: rowCount });
+    if (rowTouched || currentRow.length > 0 || currentField.length > 0) finishRow();
+    if (malformed !== null) return malformed;
+    return { ok: true, parsed: { rows, bytesRead, rowCount } };
+  } catch (error) {
+    if (!visitor) throw error;
+    return fail("read_failed", "CSV source read failed");
   } finally {
+    if (visitor && !completed) {
+      try { await reader.cancel("csv_positional_rejected"); } catch { /* authoritative rejection */ }
+    }
     reader.releaseLock();
+  }
+};
+
+/** Visitor must stage in-memory only; discard its staging on any failure. No preview/commit. */
+export const visitPositionalCsv = async (
+  source: CsvByteSource, policy: PositionalCsvPolicy,
+  visit: (row: readonly string[], rowNumber: number) => boolean,
+): Promise<PositionalCsvResult> => {
+  try {
+    assertPolicy(policy);
+    for (const n of [policy.exactColumns, policy.maxFieldChars, policy.maxRecordChars])
+      assertPositiveSafeInteger("positional limit", n);
+    if (policy.maxFieldChars > policy.maxRecordChars || typeof visit !== "function" ||
+        (policy.quotedColumns !== undefined &&
+         (!Array.isArray(policy.quotedColumns) || new Set(policy.quotedColumns).size !== policy.quotedColumns.length ||
+          policy.quotedColumns.some(n => !Number.isSafeInteger(n) || n < 0 || n >= policy.exactColumns))))
+      return fail("invalid_positional_policy", "Invalid positional CSV policy");
+    const fixed = { ...policy, quotedColumns: policy.quotedColumns === undefined ? undefined : [...policy.quotedColumns] };
+    const r = await parseCsvRows(source, fixed, { policy: fixed, visit });
+    if (!r.ok) return r;
+    if (r.parsed.rowCount === 0) return fail("empty_file", "CSV is empty");
+    return { ok: true, rowCount: r.parsed.rowCount, bytesRead: r.parsed.bytesRead };
+  } catch {
+    return fail("read_failed", "CSV source or policy unavailable");
   }
 };
 
