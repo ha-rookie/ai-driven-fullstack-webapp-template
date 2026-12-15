@@ -62,3 +62,32 @@ export const endOfMonth = (date: unknown): Result<LocalDate, LocalDateError> => 
   const d = toUtc(p.value);
   return fromUtc(utcDate(d.getUTCFullYear(), d.getUTCMonth() + 2, 0));
 };
+
+declare const yearMonthBrand: unique symbol;
+export type YearMonth = string & { readonly [yearMonthBrand]: true };
+export type YearMonthError = LocalDateError | "invalid_year_month" | "invalid_month_delta" | "invalid_month_day" | "missing_month_day";
+export const parseYearMonth = (input: unknown): Result<YearMonth, YearMonthError> =>
+  typeof input === "string" && /^[0-9]{4}-[0-9]{2}(?![\s\S])/u.test(input) && parseLocalDate(input + "-01").ok
+    ? ok(input as YearMonth) : err("invalid_year_month");
+export const yearMonthOf = (date: unknown): Result<YearMonth, YearMonthError> => {
+  const p = parseLocalDate(date);
+  return p.ok ? parseYearMonth(p.value.slice(0,7)) : p;
+};
+export const addCalendarMonths = (month: unknown, delta: number): Result<YearMonth, YearMonthError> => {
+  const p = parseYearMonth(month);
+  if (!p.ok) return p;
+  if (!Number.isSafeInteger(delta)) return err("invalid_month_delta");
+  const index = (Number(p.value.slice(0,4))-1)*12 + Number(p.value.slice(5,7))-1 + delta;
+  if (!Number.isSafeInteger(index) || index < 0 || index >= 9999*12) return err("date_out_of_range");
+  return parseYearMonth(String(Math.floor(index/12)+1).padStart(4,"0")+"-"+String(index%12+1).padStart(2,"0"));
+};
+export const dateInMonth = (month: unknown, day: number, missing: "reject" | "month_end"): Result<LocalDate, YearMonthError> => {
+  const p = parseYearMonth(month);
+  if (!p.ok) return p;
+  if (!Number.isInteger(day) || day<1 || day>31 || (missing!=="reject" && missing!=="month_end")) return err("invalid_month_day");
+  const end = endOfMonth(p.value+"-01");
+  if (!end.ok) return end;
+  const max = Number(end.value.slice(8));
+  if (day>max && missing==="reject") return err("missing_month_day");
+  return parseLocalDate(p.value+"-"+String(Math.min(day,max)).padStart(2,"0"));
+};
