@@ -265,7 +265,10 @@ const parseCsvRows = async (
     for (const character of text) {
       if (malformed !== null) return;
       if (visitor) {
-        if (/[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f\ufffd\ufeff]/u.test(character) ||
+        const code = character.charCodeAt(0);
+        if (code <= 0x09 || code === 0x0b || code === 0x0c ||
+            (code >= 0x0e && code <= 0x1f) || (code >= 0x7f && code <= 0x9f) ||
+            code === 0xfffd || code === 0xfeff ||
             (inQuotes && !quotePending && (character === "\r" || character === "\n"))) {
           reject("malformed_csv", "CSV contains forbidden characters");
           return;

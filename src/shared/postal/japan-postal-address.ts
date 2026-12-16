@@ -69,8 +69,15 @@ const instant = (s: unknown): s is string => {
   const time = new Date(s);
   return Number.isFinite(time.getTime()) && time.toISOString() === (s.length === 20 ? s.slice(0, -1) + ".000Z" : s);
 };
+const hasControlCharacter = (s: string): boolean => {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+};
 const sourceName = (s: unknown): s is string => typeof s === "string" && s.length > 0 && s.length <= 4096 &&
-  s.trim().length > 0 && !/[\u0000-\u001f\u007f-\u009f\ufffd\ufeff\uD800-\uDFFF]/u.test(s);
+  s.trim().length > 0 && !hasControlCharacter(s) && !/[\ufffd\ufeff\uD800-\uDFFF]/u.test(s);
 const bit = (s: unknown): s is "0" | "1" => s === "0" || s === "1";
 const validEvidence = (v: PostalDatasetVersion): boolean => {
   const e = v.verification;
@@ -78,7 +85,7 @@ const validEvidence = (v: PostalDatasetVersion): boolean => {
     e.expectedContentHash === v.contentHash && e.expectedRowCount === v.rowCount &&
     e.sourceUrl === v.sourceUrl && e.sourceUpdatedAt === v.sourceUpdatedAt &&
     typeof e.evidenceRef === "string" && e.evidenceRef.length <= 512 && !!e.evidenceRef.trim() &&
-    !/[\u0000-\u001f\u007f-\u009f]/u.test(e.evidenceRef);
+    !hasControlCharacter(e.evidenceRef);
 };
 export const validPostalDatasetVersion = (v: PostalDatasetVersion): boolean =>
   !!v && safeId(v.id) && v.formatVersion === POSTAL_FORMAT_VERSION && hash(v.contentHash) &&
