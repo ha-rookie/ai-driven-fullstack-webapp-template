@@ -180,3 +180,14 @@ test("redactor or sink failure cannot alter a successful business operation", ()
     requestId: "request-3", method: "GET", path: "/api/health",
   }));
 });
+
+test("316 V14 structured financial and phone DTO keys redact without changing bank code", () => {
+  const privateValue = "private-fixture-value";
+  const keys = ["accountNumber","bank_account_number","accountHolder","accountHolderName","account_holder_kana",
+    "holder.name","holderKana","rawPhoneNumber","canonicalPhone","normalizedAccountNumber","networkHolderName","accountName","accountKana"];
+  const payload = Object.fromEntries(keys.map(key => [key,privateValue]));
+  const projected = jsonProjection({ ...payload, bankCode:"0001" }) as Record<string,unknown>;
+  for (const key of keys) assert.equal(projected[key],REDACTED_LOG_VALUE,key);
+  assert.equal(projected.bankCode,"0001");
+  assert.equal(JSON.stringify(projected).includes(privateValue),false);
+});

@@ -55,6 +55,7 @@ Worker HTTP Boundary / Composition
 | `JAPAN_PUBLIC_HOLIDAY_PROVIDER.md` | 公式祝日Fact・取込・Versioned Snapshot・業務Calendar接続 |
 | `JAPANESE_DATE_FISCAL_RECIPE.md` | 和暦・年度・締め日・五十日・Versioned Date Policyの共通Recipe |
 | `JAPAN_POSTAL_ADDRESS_PROVIDER.md` | 郵便番号・公式CSV・住所候補・Versioned Snapshot |
+| `JAPAN_CONTACT_FINANCIAL_VALIDATION.md` | 電話番号・金融機関/口座コード・名義Policy・参照Provider・PII境界 |
 | `FEATURE_FLAGS.md` | environment別boolean Feature Flag、段階公開、server-side判定、Authorizationとの責務分離 |
 | `RUNTIME_EVIDENCE_STATUS.md` | Repository / CI / Preview / Production evidenceを分離したread-only Capability Status |
 | `OPERATION_MODE.md` | environment別の運用状態Store、version付き更新、取得不能時のfail-safe契約 |
