@@ -16,9 +16,9 @@ export const validateJapanDomesticPhoneShape = (v: unknown): v is JapanDomesticP
 export const validateJapanInternationalPhoneShape = (v: unknown): v is JapanInternationalPhone =>
   typeof v === "string" && /^\+81[1-9][0-9]{8,12}(?![\s\S])/u.test(v);
 export const normalizeJapanPhone = (input: unknown): Result<JapanPhone, "invalid_phone_shape"> => {
-  if (typeof input !== "string" || input.length > 64 || !/^[0-9０-９+＋()（）\-－ 　]+(?![\s\S])/u.test(input))
+  if (typeof input !== "string" || input.length > 64 || !/^[0-9０-９+＋()（）\-－ \u3000]+(?![\s\S])/u.test(input))
     return err("invalid_phone_shape");
-  const width = input.replace(/[＋（）　]/gu, c => c === "　" ? " " : String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+  const width = input.replace(/[＋（）\u3000]/gu, c => c === "\u3000" ? " " : String.fromCharCode(c.charCodeAt(0) - 0xfee0));
   const runs = width.split(/([+() ])/u);
   const parts: string[] = [];
   for (const run of runs) {
