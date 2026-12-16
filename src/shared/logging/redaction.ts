@@ -21,6 +21,8 @@ const DENIED_KEYS = new Set([
   "requestbody", "responsebody", "rawrequest", "rawresponse", "headers",
   "email", "emailaddress", "phone", "phonenumber", "address",
   "postaladdress", "ipaddress", "useragent",
+  "accountnumber", "bankaccountnumber", "accountholder", "accountholdername",
+  "accountholderkana", "holdername", "holderkana", "accountname", "accountkana",
 ]);
 
 /** Case-insensitive; treats dashes, underscores and dots as equivalent. */
@@ -28,7 +30,7 @@ export const isSensitiveLogKey = (key: string): boolean => {
   const normalized = key.replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
   return (
     DENIED_KEYS.has(normalized) ||
-    /(token|secret|password|credential|apikey|privatekey|email|phone|address)$/.test(
+    /(token|secret|password|credential|apikey|privatekey|email|phone|phonenumber|address|accountnumber|accountholder|holdername|holderkana|accountname|accountkana)$/.test(
       normalized,
     )
   );
