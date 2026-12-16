@@ -17,6 +17,10 @@ export interface NumericInputProfile extends ProfileIdentity, StrictIntegerPolic
   readonly kind: "numeric-input";
 }
 
+export interface CodeInputProfile extends ProfileIdentity {
+  readonly kind: "code-input";
+}
+
 export interface KanaSearchProfile extends ProfileIdentity {
   readonly kind: "kana-search";
   readonly kanaFold?: boolean;
@@ -142,6 +146,19 @@ export const normalizeForNumericInput = (
   const parsed = parseStrictInteger(p.value, { allowSign: profile.allowSign, allowGrouping: profile.allowGrouping });
   if (!parsed.ok) return err(parsed.error === "invalid_integer_policy" ? "invalid_profile" : parsed.error);
   return ok(result(input, parsed.value, p.changes, profile));
+};
+
+/** Width-only code input; not a number or search key. Domain validates exact shape. */
+export const normalizeForCodeInput = (
+  input: unknown, profile: CodeInputProfile,
+): Result<NormalizationResult<string>, NormalizationError> => {
+  if (!isRecord(profile) || !hasOnly(profile, ["kind", "key", "version"]) ||
+      profile.kind !== "code-input" || !identityValid(profile)) return err("invalid_profile");
+  if (!safeText(input) || !/^[0-9０-９\-－]+(?![\s\S])/u.test(input)) return err("invalid_text");
+  const p = pipeline(input);
+  p.apply("fullwidth_digits", text => text.replace(/[\uFF10-\uFF19]/gu, asciiWidth));
+  p.apply("numeric_symbols", text => text.replace(/－/gu, asciiWidth));
+  return ok(result(input, p.value, p.changes, profile));
 };
 
 /** Search-only derived representation; never a resource ID, credential or authorization key. */

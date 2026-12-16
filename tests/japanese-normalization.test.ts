@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normalizeForNumericInput, normalizeForJapaneseSearch, validateKanaField,
+import { normalizeForCodeInput, normalizeForNumericInput, normalizeForJapaneseSearch, validateKanaField,
   validateLegacyRepresentation, type JapaneseSearchProfile, type NumericInputProfile } from "../src/shared/text/japanese-normalization";
 
 const numeric = { kind: "numeric-input", key: "numeric", version: "1" } as const;
@@ -94,4 +94,12 @@ test("failure safety: malformed profile, alias duplicates, bounds, invalid Unico
   assert.deepEqual(normalizeForJapaneseSearch("髙".repeat(4096), { ...search, aliases: [["髙", "高高"]] }),
     { ok: false, error: "output_too_long" });
   assert.equal(normalizeForJapaneseSearch("😀", search).ok, true);
+});
+
+test("315 A code width profile preserves zeros and original", () => {
+  const profile = { kind: "code-input", key: "postal", version: "1" } as const;
+  const r = normalizeForCodeInput("００１－０００１", profile);
+  assert.deepEqual(r, { ok: true, value: { original: "００１－０００１", value: "001-0001", changed: true, lossy: true,
+    transformations: ["fullwidth_digits", "numeric_symbols"], profile: { key: "postal", version: "1" } } });
+  for (const input of [1, "", "１２\n", " 001", "①", "＋１", "１−２", "１ー２", "１，２"]) assert.equal(normalizeForCodeInput(input, profile).ok, false);
 });

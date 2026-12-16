@@ -6,6 +6,7 @@ import {
   createCsvExportStream,
   CsvFormulaInjectionError,
   parseAndValidateCsvImport,
+  visitPositionalCsv,
   recommendCsvImportExecution,
   type CsvImportSchema,
 } from "../src/shared/tabular-data";
@@ -337,4 +338,35 @@ test("authorized CSV export checks access before creating rows and returns priva
   assert.match(allowed.headers.get("content-disposition") ?? "", /filename\*=UTF-8''/);
   assert.equal(await allowed.text(), "id,name\r\n1,Alice\r\n");
   assert.equal(completedRows, 1);
+});
+
+const positionalPolicy = { maxBytes: 4096, maxRows: 2, exactColumns: 2, maxFieldChars: 32, maxRecordChars: 64, quotedColumns: [1] };
+test("315 C positional visitor reuses lexer across byte and CRLF boundaries", async () => {
+  const bytes = new TextEncoder().encode('001,"町域, ""名"""\r\n002,"町"\r\n');
+  let offset = 0;
+  const stream = new ReadableStream<Uint8Array>({ pull(c) { if (offset === bytes.length) c.close(); else c.enqueue(bytes.slice(offset, ++offset)); } });
+  const seen: (readonly string[])[] = [];
+  const r = await visitPositionalCsv(stream, positionalPolicy, (row, n) => { assert.equal(n, seen.length + 1); seen.push(row); return true; });
+  assert.deepEqual(r, { ok: true, rowCount: 2, bytesRead: bytes.length });
+  assert.deepEqual(seen, [["001", '町域, "名"'], ["002", "町"]]);
+  assert.equal(stream.locked, false);
+});
+test("315 C positional row, field, record, quote and newline limits fail closed", async () => {
+  for (const [csv, overrides] of [
+    ['1,"a"\r\n2,"b"\r\n3,"c"', {}], ['1,"a",3', {}], ['1', {}], ['1,a', {}],
+    ['1,"a\nb"', {}], ['1,"a"\n', {}], ['1,"a"\r', {}], ['1,"a"X', {}],
+    ['1,"a"', { maxBytes: 3 }], ['1,"abc"', { maxFieldChars: 2 }], ['1,"abc"', { maxRecordChars: 5, maxFieldChars: 4 }],
+    ['\ufeff1,"a"', {}], ['1,"\u0000"', {}], ['', {}],
+  ] as const) assert.equal((await visitPositionalCsv(csv, { ...positionalPolicy, ...overrides }, () => true)).ok, false, csv);
+  assert.equal((await visitPositionalCsv(new Uint8Array([0xff]), positionalPolicy, () => true)).ok, false);
+});
+test("315 C visitor and read failures are safe, cancellation releases lock", async () => {
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new TextEncoder().encode('1,"secret address"\r\n')); }, cancel() { cancelled = true; } });
+  const r = await visitPositionalCsv(stream, positionalPolicy, () => { throw new Error("secret address"); });
+  assert.equal(r.ok, false); assert.equal(JSON.stringify(r).includes("secret address"), false);
+  assert.equal(cancelled, true); assert.equal(stream.locked, false);
+  const broken = new ReadableStream<Uint8Array>({ start(c) { c.error(new Error("secret address")); } });
+  const result = await visitPositionalCsv(broken, positionalPolicy, () => true);
+  assert.equal(result.ok, false); assert.equal(JSON.stringify(result).includes("secret address"), false);
 });
