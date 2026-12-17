@@ -1,0 +1,21 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { addMoney, exactMoneyText, MAX_MINOR, moneyFromMinor, parseMoney, safeDisplayNumber, subtractMoney } from "../src/shared/number/money";
+import type { Result } from "../src/shared/errors/result";
+const value=<T,E>(r:Result<T,E>):T=>{if(!r.ok)throw Error(String(r.error));return r.value;};
+const money=(amountMinor:string,currency="JPY",scale=0)=>({amountMinor,currency,scale});
+test("317 V1/V2 A: strict JSON-safe exact Money, explicit currency and scale",()=>{
+  for(const s of ["","-0","00","01","+1","-01","1.2","1e3"," 1","1\n","１","1000000000000000000000000",1,null])assert.equal(parseMoney({...money("1"),amountMinor:s}).ok,false);
+  for(const m of [money("1","jpy"),money("1","JPY\n"),money("1","JPY",7),money("1","JPY",-1),money("1","JPY",1.5),{...money("1"),rate:1}])assert.equal(parseMoney(m).ok,false);
+  const original=money("9007199254740993"),m=value(parseMoney(original));
+  original.amountMinor="0";assert.equal(m.amountMinor,"9007199254740993");assert.ok(Object.isFrozen(m));assert.deepEqual(JSON.parse(JSON.stringify(m)),m);
+  assert.equal(value(addMoney(m,money("7"))).amountMinor,"9007199254741000");
+  assert.equal(value(subtractMoney(m,money("9007199254740994"))).amountMinor,"-1");
+  assert.equal(addMoney(m,money("1","USD")).ok,false);assert.equal(addMoney(m,money("1","JPY",1)).ok,false);
+  assert.equal(addMoney(money(MAX_MINOR.toString()),money("1")).ok,false);
+  assert.equal(moneyFromMinor(-MAX_MINOR-1n,"JPY",0).ok,false);
+  assert.equal(value(exactMoneyText(money("-3","USD",2))),"-0.03");
+  assert.equal(value(exactMoneyText(money("9007199254740993"))),"9007199254740993");
+  assert.equal(safeDisplayNumber(m).ok,false);assert.equal(value(safeDisplayNumber(money("9007199254740991"))),9007199254740991);
+  assert.equal(safeDisplayNumber(money("1","USD",2)).ok,false);
+});

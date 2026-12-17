@@ -1,0 +1,35 @@
+# Japan Money / Consumption Tax Boundary (#317)
+
+Owner-approved contract: issue #317 comment 7788607241. This is an opt-in, pure local foundation, not a production tax policy, not legal advice, and not an invoice or tax filing system. The initial provision candidate remains fixed independently. No runtime, API, DB, UI, dependency, renderer, deployment, or external registration change.
+
+## A–B: exact money and rounding
+
+Money DTO is immutable and JSON-safe: {amountMinor: string, currency: string, scale: number}. Canonical ASCII signed minor integers, no negative zero, exponent, whitespace, decimal point or JS number; absolute value <= 10^24−1. Currency is explicit uppercase three-letter syntax, not ISO membership; scale 0–6. Addition/subtraction require identical currency and scale. BigInt is used only internally. Japan tax accepts JPY scale zero only. Exact decimal text is available; #289 formatting is presentation only, safe integer conversion is explicit and unsafe or fractional conversions are rejected. No FX or generic decimal engine.
+
+The limited bounded rational primitive normalizes nonnegative fractions (0 <= numerator <= denominator <= 1,000,000), zero to 0/1; exact quotient/remainder supports floor (toward negative infinity), ceil (toward positive infinity), half_up (ties away from zero), truncate (toward zero). Reject invalid denominator and intermediate magnitude above 10^36−1. No JS floating point tax calculation. Reuse native ECMAScript BigInt; decimal.js, big.js and Dinero were evaluated as candidates in the contract but not adopted or certified for Workers. No arbitrary-precision decimal library recreation.
+
+## C: explicit versioned tax policy
+
+Supply trusted Project-owned catalog snapshots: key/version, JP jurisdiction, transaction type, legalStatus, effectiveFrom/effectiveTo (exclusive), publishedAt/enactedAt, source authority/URL/revision/retrievedAt/kind, category vocabulary and rounding policy. Dates use #310 parseLocalDate; knowledgeDate and relevantDate are explicit. Maximum 128 policies, 64 categories each, no duplicate key/version or category. No default current policy. Eligible overlapping intervals or missing coverage fail closed. Final mode is a **fixture simulation only**: enacted/effective policies known on knowledgeDate covering relevantDate not after knowledgeDate. Expired/superseded snapshots are available for explicit historical resolution; preview requires explicit policy key/version, cannot override ambiguity among eligible policies and cannot finalize. Draft/announced scenarios may preview but never finalize. Policy tokens use a private WeakSet; client-supplied rates and extra JSON properties are rejected. Source kind official_unverified permits HTTPS source references for preview only, not verified legal authority or production activation.
+
+Tax category semantics are separate from numeric rate: taxable positive, zero_rated, exempt, non_taxable and out_of_scope zero but distinct. Project assigns category and tax point (supply/transaction/billing date etc.); no automatic item, rate, or tax-point inference.
+
+## D: calculation
+
+One request carries invoice ID, explicit transaction type, relevantDate, sourceAmountBasis (exclusive/inclusive), and 1–1000 unique line IDs with category keys and Money. These shared fields establish one basis/date/type for the entire document; line-level alternatives are rejected. Signed adjustments require explicit trusted Project flag; only mathematical fixtures, not a legal credit-note claim.
+
+Aggregate amounts per canonical rate and treatment, not category key. Round once per taxable rate per invoice. Non-tax treatments remain separate. Exclusive: tax = round(sum*n/d), gross = net+tax. Inclusive: tax = round(sum*n/(d+n)), net = gross−tax. Qualified invoice transaction type is qualified_invoice and requires invoice_per_tax_rate; other Project transaction types may explicitly choose transaction_per_tax_rate. Unsupported scope (line_item, period_total) and nonzero rounding precision fail closed. No per-line tax allocation or manual override. Bound amounts, totals and intermediate arithmetic; deterministic ordered groups and source line IDs.
+
+Synthetic examples: 10% 15+15 floor => 3 not 2; 8% 7+7 floor => 1 not 0; inclusive 110 at 10% => tax10/net100; inclusive 108 at 8% => tax8/net100; inclusive 105 at 10% floor => tax9/net96. Equal rates across categories group once; zero treatments stay distinct. These are test fixtures, not a permanent statutory rate table.
+
+## E: immutable historical fact and report
+
+Finalize only a genuine non-preview fixture calculation token. Fact contains resultId/version/calculatedAt, detached policy/source/context, input snapshot, engineVersion, rounding policy, groups and totals with canonical strings. Strict deserialization checks known structure, canonical amounts, category/line coverage, source subtotal and reconciliation identities without calculating tax again or resolving today's policy. Structural validation is not cryptographic provenance; trust storage and access control are Project responsibilities (#156 persisted fact, #38/#155 atomic/idempotent mutation). Correct by creating a new fact ID/version; do not overwrite historical fact. Actual persistence, invoice publication, audit producer and tax filing are out of scope.
+
+projectTaxReportData projects exact persisted totals and identifiers to #306 Report ViewModel. Original and regenerated_copy may use different template versions while preserving fact amounts. Renderer must not recalculate tax. #289 formatting is presentation only.
+
+## F: evidence / legal boundary
+
+Reference sources reviewed in contract 7788607241: NTA No.6303 https://www.nta.go.jp/taxes/shiraberu/taxanswer/shohi/6303.htm ; NTA No.6371 https://www.nta.go.jp/taxes/shiraberu/taxanswer/shohi/6371.htm ; NTA interpretation https://www.nta.go.jp/law/tsutatsu/kobetsu/kansetsu/20180606/index.htm . The contract records current standard/reduced reference rates and the one-rounding-per-rate-per-qualified-invoice rule; tax filing rounding is a separate matter. Diet proceedings https://www.shugiin.go.jp/internet/itdb_gian.nsf/HTML/gian/keika/1DE342E.htm and Cabinet record https://www.kantei.go.jp/jp/kakugi/2026/kakugi-2026121502.html are source references, not implemented law. The contract records the proposed/enacted future food-rate period; promulgated text, legal number, current full e-Gov text and regulation were not obtained. No production policy certification, automatic adoption, real law activation, or current application of future fixture rates. Synthetic 2027 boundary fixtures deliberately model future transitions without asserting legal completeness.
+
+Tests: money.test.ts (A); rational-rounding.test.ts (B); japan-consumption-tax-policy.test.ts (C); japan-consumption-tax-calculator.test.ts (D); tax-calculation-fact.test.ts (E/#306). Original V1–V16/C1–C9 assessed individually after normal CI and accepted only after separate exact-HEAD merge approval. No network, external provider, DB, deployment, production legal policy, or ST execution.
