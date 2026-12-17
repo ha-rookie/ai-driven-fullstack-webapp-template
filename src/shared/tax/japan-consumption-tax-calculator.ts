@@ -1,7 +1,7 @@
 import { err, ok, type Result } from "../errors/result";
 import { exactRecord, MAX_MINOR, moneyFromMinor, parseMoney, type Money } from "../number/money";
 import { roundRational, type RationalRate } from "../number/rational-rounding";
-import { isResolvedTaxPolicy, isTaxDate, isTaxKey, type ResolvedTaxPolicy, type TaxCategory, type TaxContext, type TaxPolicy, type Treatment } from "./japan-consumption-tax-policy";
+import { isResolvedTaxPolicy, isTaxDate, isTaxKey, type TaxCategory, type TaxContext, type TaxPolicy, type Treatment } from "./japan-consumption-tax-policy";
 
 export type AmountBasis="exclusive"|"inclusive";
 export type TaxLine=Readonly<{id:string;categoryKey:string;amount:Money}>;
