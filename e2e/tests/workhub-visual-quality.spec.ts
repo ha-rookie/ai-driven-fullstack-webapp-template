@@ -224,7 +224,7 @@ for (const viewport of [viewports[0], viewports[1]]) {
       await expect(page.locator(".workhub-home-hero")).toBeVisible();
       await page.goto("/admin");
       await expect(page.locator(".workhub-theme-scope")).toHaveAttribute("data-theme", theme);
-      const panel = page.locator("#admin-audit-and-security");
+      const panel = page.getByRole("region", { name: "監査ログ", exact: true });
       const category = panel.getByRole("combobox", { name: "Category" });
       const submit = panel.getByRole("button", { name: "絞り込む" });
       await expect(panel).toHaveCSS("border-top-left-radius", "14px");
