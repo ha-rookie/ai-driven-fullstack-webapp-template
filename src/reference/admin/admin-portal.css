@@ -159,3 +159,33 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* #859 Reference geometry, not a new Admin theme. Audit controls remain
+   independent; table scrolling stays local to its existing wrapper. */
+.workhub-theme-scope .admin-audit-panel {
+  border-radius: var(--workhub-radius-panel, 14px);
+  padding: var(--workhub-space-panel-wide, 24px);
+}
+.workhub-theme-scope .admin-section-card {
+  border-radius: var(--workhub-radius-panel, 14px);
+  padding: var(--workhub-space-panel, 20px);
+}
+.workhub-theme-scope .admin-audit-scope {
+  border-radius: var(--workhub-radius-card-compact, 10px);
+}
+.workhub-theme-scope .admin-audit-filters :is(input, select, button) {
+  border-radius: var(--workhub-radius-control-compact, 8px);
+}
+.workhub-theme-scope .admin-audit-filters :is(input, select, button):not(:disabled) {
+  border-color: var(--workhub-text-muted);
+}
+.workhub-theme-scope .admin-audit-filters label {
+  color: var(--workhub-text-muted);
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+@media screen and (max-width: 640px) {
+  .workhub-theme-scope .admin-audit-filters :is(input, select, button) {
+    min-height: var(--workhub-target-min);
+  }
+}

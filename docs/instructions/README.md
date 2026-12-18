@@ -41,6 +41,7 @@ Path is a hint, not the sole selector. A documentation-only change that alters a
 | `audit-correlation.md` | request ID, audit events, safe accountability fields | `../AUDIT_OBSERVABILITY.md` |
 | `recovery-remote-operation.md` | Preview rehearsal, Production restore decision, remote mutation guardrails | `../RECOVERY_OPERATIONS.md` |
 | `performance-resource-budget.md` | Local/Preview benchmark, query plan, D1 quota/cost evidence | `../PERFORMANCE_CAPACITY.md` |
+| `visual-quality.md` | Reference geometry, nested surfaces, responsive/accessibility regression | `../experience/VISUAL_QUALITY_FOUNDATION.md` |
 
 ## Responsibility boundary
 

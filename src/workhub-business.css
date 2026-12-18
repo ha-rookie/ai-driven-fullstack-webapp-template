@@ -23,7 +23,7 @@
 .workhub-business-form textarea {
   width: 100%;
   border: 1px solid #cbd7dc;
-  border-radius: 9px;
+  border-radius: var(--workhub-radius-control, 9px);
   padding: 10px 12px;
   color: #173243;
   background: white;
@@ -112,9 +112,9 @@
 
 .workhub-search-panel {
   margin: 22px 0;
-  border: 1px solid #d7e4e6;
-  border-radius: 14px;
-  padding: 18px;
+  border: var(--workhub-border-width, 1px) solid #d7e4e6;
+  border-radius: var(--workhub-radius-panel, 14px);
+  padding: var(--workhub-space-panel-compact, 18px);
   background: #fbfdfd;
 }
 
@@ -136,7 +136,7 @@
   width: 100%;
   min-height: 44px;
   border: 1px solid #cbd7dc;
-  border-radius: 9px;
+  border-radius: var(--workhub-radius-control, 9px);
   padding: 10px 12px;
   font: inherit;
 }
@@ -152,8 +152,8 @@
   gap: 4px;
   width: 100%;
   border: 1px solid #dce6e8;
-  border-radius: 10px;
-  padding: 12px;
+  border-radius: var(--workhub-radius-card-compact, 10px);
+  padding: var(--workhub-space-card, 12px);
   text-align: left;
   color: #173243;
   background: white;
@@ -185,9 +185,9 @@
 /* Personal request history is read-only. Approval remains in MY WORK. */
 .workhub-my-requests {
   margin: 24px 0;
-  border: 1px solid #dce6e8;
-  border-radius: 14px;
-  padding: 20px;
+  border: var(--workhub-border-width, 1px) solid #dce6e8;
+  border-radius: var(--workhub-radius-panel, 14px);
+  padding: var(--workhub-space-panel, 20px);
   background: #fff;
 }
 
@@ -208,7 +208,7 @@
   display: grid;
   gap: 7px;
   border: 1px solid #d0dfe3;
-  border-radius: 12px;
+  border-radius: var(--workhub-radius-card, 12px);
   padding: 14px;
   color: #173243;
   background: #fbfdfd;
@@ -783,5 +783,49 @@
     color: #173243 !important;
     background: #fff !important;
     border-color: #cbd7dc !important;
+  }
+}
+
+/* #859 Result/request items retain their independent control geometry. */
+.workhub-theme-scope :is(.workhub-search-panel, .workhub-my-requests) {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+.workhub-theme-scope :is(.workhub-search-result, .workhub-my-request-item) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.workhub-theme-scope .workhub-search-result strong {
+  color: var(--workhub-text);
+}
+.workhub-theme-scope .workhub-search-result span,
+.workhub-theme-scope .workhub-my-request-item > span:not([class]) {
+  color: var(--workhub-text-muted);
+}
+.workhub-theme-scope .workhub-search-label {
+  min-width: 0;
+}
+.workhub-theme-scope .workhub-business-form {
+  grid-template-columns: minmax(0, 1fr);
+}
+.workhub-theme-scope .workhub-business-form :is(label, input, select, textarea, button) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
+@media screen {
+  /* Branded fields stay light in both themes. Existing dark foreground
+     provides an identifiable control boundary and inset focus ring. */
+  .workhub-theme-scope .workhub-home-card-primary .workhub-business-form :is(input, select, textarea):not(:disabled) {
+    border-color: currentColor;
+  }
+  .workhub-theme-scope .workhub-home-card-primary .workhub-business-form :is(input, select, textarea):focus-visible {
+    outline-color: currentColor;
+    outline-offset: -4px;
+  }
+}
+@media screen and (max-width: 600px) {
+  .workhub-theme-scope .workhub-business-form :is(input, select, textarea) {
+    min-height: var(--workhub-target-min);
   }
 }
