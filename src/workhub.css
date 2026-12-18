@@ -297,7 +297,7 @@ input:disabled {
 .workhub-primary-button,
 .workhub-secondary-button {
   min-height: 48px;
-  border-radius: 9px;
+  border-radius: var(--workhub-radius-control, 9px);
   padding: 0 18px;
   font-weight: 750;
   transition: transform 120ms ease, box-shadow 120ms ease, background 120ms ease;
@@ -358,9 +358,9 @@ input:disabled {
   width: min(620px, 100%);
   max-height: min(740px, calc(100vh - 48px));
   overflow-y: auto;
-  border: 1px solid rgb(255 255 255 / 60%);
-  border-radius: 18px;
-  padding: 28px;
+  border: var(--workhub-border-width, 1px) solid rgb(255 255 255 / 60%);
+  border-radius: var(--workhub-radius-overlay, 18px);
+  padding: var(--workhub-space-overlay, 28px);
   background: white;
   box-shadow: 0 28px 80px rgb(8 31 43 / 28%);
 }
@@ -383,7 +383,7 @@ input:disabled {
   flex: 0 0 auto;
   place-items: center;
   border: 1px solid #d5dde1;
-  border-radius: 9px;
+  border-radius: var(--workhub-radius-control, 9px);
   color: #556a76;
   background: #fafcfc;
   font-size: 22px;
@@ -403,8 +403,8 @@ input:disabled {
   gap: 11px;
   min-height: 86px;
   border: 1px solid #dbe3e6;
-  border-radius: 12px;
-  padding: 12px;
+  border-radius: var(--workhub-radius-card, 12px);
+  padding: var(--workhub-space-card, 12px);
   text-align: left;
   color: #263f4e;
   background: #fbfcfc;
@@ -570,7 +570,7 @@ input:disabled {
 .workhub-home-card {
   min-height: 190px;
   border: 1px solid #dbe3e5;
-  border-radius: 15px;
+  border-radius: var(--workhub-radius-home-card, 15px);
   padding: 26px;
   background: white;
   box-shadow: 0 8px 28px rgb(29 58 72 / 5%);
@@ -672,7 +672,8 @@ input:disabled {
   .workhub-dialog {
     width: 100%;
     max-height: 82vh;
-    border-radius: 18px 18px 0 0;
+    /* A bottom sheet is asymmetric, not a concentric pair. */
+    border-radius: var(--workhub-radius-overlay, 18px) var(--workhub-radius-overlay, 18px) 0 0;
     padding: 22px 18px 28px;
   }
 
@@ -930,8 +931,8 @@ input:disabled {
 .workhub-quick-actions,
 .workhub-showcase-strip {
   border: 1px solid #dbe3e5;
-  border-radius: 15px;
-  padding: 24px;
+  border-radius: var(--workhub-radius-home-card, 15px);
+  padding: var(--workhub-space-panel-wide, 24px);
   background: white;
   box-shadow: 0 8px 28px rgb(29 58 72 / 5%);
 }
@@ -1033,7 +1034,7 @@ input:disabled {
   gap: 5px;
   align-content: center;
   border: 1px solid #dce6e8;
-  border-radius: 12px;
+  border-radius: var(--workhub-radius-card, 12px);
   padding: 14px;
   color: #31525e;
   background: #fbfcfc;
@@ -1069,9 +1070,9 @@ input:disabled {
   width: 100%;
   flex-direction: column;
   gap: 4px;
-  padding: 12px 14px;
-  border: 1px solid #dce6e9;
-  border-radius: 10px;
+  padding: var(--workhub-space-card, 12px) 14px;
+  border: var(--workhub-border-width, 1px) solid #dce6e9;
+  border-radius: var(--workhub-radius-card-compact, 10px);
   background: #fff;
   color: #476371;
   text-align: left;
@@ -1599,6 +1600,22 @@ input:disabled {
 /* #290 Slice A: scoped semantic themes. Public /showcase and /reference do not
    mount this surface; the brand gradient remains a distinct project token. */
 .workhub-theme-scope {
+  /* #859 geometry is separate from #290 semantic colors. Existing
+     Reference dimensions, not a universal product scale. */
+  --workhub-radius-control-compact: 8px;
+  --workhub-radius-control: 9px;
+  --workhub-radius-card-compact: 10px;
+  --workhub-radius-card: 12px;
+  --workhub-radius-panel: 14px;
+  --workhub-radius-home-card: 15px;
+  --workhub-radius-overlay: 18px;
+  --workhub-space-card: 12px;
+  --workhub-space-panel-compact: 18px;
+  --workhub-space-panel: 20px;
+  --workhub-space-panel-wide: 24px;
+  --workhub-space-overlay: 28px;
+  --workhub-border-width: 1px;
+  --workhub-target-min: 44px;
   --workhub-page: #f2f5f6;
   --workhub-surface: #ffffff;
   --workhub-surface-muted: #f8fafb;
@@ -1726,9 +1743,9 @@ input:disabled {
   font-weight: 700;
 }
 .workhub-theme-control select {
-  min-height: 44px;
-  border: 1px solid var(--workhub-border);
-  border-radius: 9px;
+  min-height: var(--workhub-target-min, 44px);
+  border: var(--workhub-border-width, 1px) solid var(--workhub-text-muted);
+  border-radius: var(--workhub-radius-control, 9px);
   padding: 8px 12px;
   color: var(--workhub-text);
   background: var(--workhub-surface-muted);
@@ -1881,4 +1898,72 @@ input:disabled {
 /* Project brand artwork is screen-only; preserve one-page A4 print baseline. */
 @media print {
   .workhub-theme-scope .workhub-home-card-primary { background: #173b54 !important; }
+}
+
+/* #859 Equal-inset rectangular surfaces only. Each opt-in parent owns
+   the lengths that size its border box and child border box. Resolve here,
+   not on the theme root, so component overrides work. Never clip controls. */
+.workhub-theme-scope :is(.workhub-concentric-surface, .workhub-home-hero) {
+  --workhub-concentric-radius: var(--workhub-radius-overlay);
+  --workhub-concentric-padding: 0px;
+  --workhub-concentric-border: var(--workhub-border-width);
+  --workhub-concentric-inner-radius: max(0px, calc(
+    var(--workhub-concentric-radius) - var(--workhub-concentric-padding) - var(--workhub-concentric-border)
+  ));
+  border-radius: var(--workhub-concentric-radius);
+  padding: var(--workhub-concentric-padding);
+  border-width: var(--workhub-concentric-border);
+}
+.workhub-theme-scope .workhub-concentric-surface {
+  border-style: solid;
+  border-color: var(--workhub-border);
+}
+.workhub-theme-scope .workhub-concentric-surface > .workhub-concentric-inner,
+.workhub-theme-scope .workhub-home-hero > img,
+.workhub-theme-scope .workhub-home-hero::after {
+  border-radius: var(--workhub-concentric-inner-radius);
+}
+
+/* Persona cards are independent controls, not concentric children. */
+.workhub-theme-scope .workhub-dialog-heading > div {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+.workhub-theme-scope .workhub-persona-copy :is(strong, span, small),
+.workhub-theme-scope .workhub-persona-id {
+  min-width: 0;
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+.workhub-theme-scope .workhub-home-hero-copy :is(h1, p),
+.workhub-theme-scope .workhub-theme-control :is(label, p, button) {
+  overflow-wrap: break-word;
+}
+.workhub-theme-scope .workhub-theme-control {
+  grid-template-columns: minmax(0, 1fr);
+}
+.workhub-theme-scope .workhub-theme-control :is(select, button) {
+  min-width: 0;
+  max-width: 100%;
+}
+.workhub-theme-scope .workhub-theme-control select {
+  width: 100%;
+}
+.workhub-theme-scope .workhub-dialog .workhub-icon-button {
+  border-color: var(--workhub-text-muted);
+}
+@media screen and (max-width: 600px) {
+  .workhub-theme-scope .workhub-dialog .workhub-icon-button {
+    width: var(--workhub-target-min);
+    height: var(--workhub-target-min);
+  }
+  .workhub-theme-scope .workhub-persona-card {
+    grid-template-columns: 38px minmax(0, 1fr);
+  }
+  .workhub-theme-scope .workhub-persona-id {
+    grid-column: 2;
+    justify-self: start;
+    max-width: 100%;
+  }
 }
